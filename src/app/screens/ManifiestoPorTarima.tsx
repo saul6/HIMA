@@ -169,7 +169,8 @@ export function ManifiestoPorTarima() {
   const [consolidadoOpen, setConsolidadoOpen] = useState(false)
   const orgId = profile?.org_id ?? null
   const puedeVerificar = ['admin_org', 'asesor_tecnico', 'super_admin'].includes(profile?.rol ?? '')
-  const { terminosSitio } = useModulosContext()
+  const { terminosSitio, modulos } = useModulosContext()
+  const veTarimas = modulos.some((x) => x.ruta === '/inocuidad/tarimas')
   const { ranchos } = useRanchos()
   const { items, bloques } = useM82Catalogo()
   const { manifiestos, historial, loading, error, refetch } = useM86Lista()
@@ -663,7 +664,7 @@ export function ManifiestoPorTarima() {
                 onAgregar={async (ev) => accion('SELLO_EVIDENCIA', ev, 'Evidencia registrada; queda por verificar')}
                 onVerificar={async (id, resultado, nota) => accion('SELLO_VERIFICAR', { evidencia_id: id, resultado, nota }, resultado === 'VERIFICADA' ? 'Evidencia verificada' : 'Evidencia marcada como no correspondiente')} />
             )}
-            {cerrado && (
+            {cerrado && veTarimas && (
               <div className="rounded-[0.625rem] border border-border p-3 space-y-2">
                 <p className="text-xs">¿Este fue el último tráiler? Si ya no se esperan más, cierra el ciclo de tarimas: decide qué pasa con las que quedaron y la numeración vuelve a empezar.</p>
                 <Boton type="button" tamano="sm" variante="secundario" onClick={() => navigate('/inocuidad/tarimas')}>Ir a cerrar el ciclo</Boton>

@@ -66,7 +66,7 @@ const MODULO_META: Record<ModuloKey, { label: string; color: string }> = {
   M44: { label: 'Orden de Mantenimiento',    color: '#37474F' },
   M45: { label: 'Mtto. Preventivo',          color: '#455A64' },
   M82: { label: 'Recepción por Ítem',        color: '#006064' },
-  M83: { label: 'Prefrío por Turbina',       color: '#004D61' },
+  M83: { label: 'Prefrío por Túnel',       color: '#004D61' },
   M84: { label: 'Producto No Conforme',      color: '#7B1B1B' },
   M85: { label: 'Temperatura Conservador',   color: '#00695C' },
   M86: { label: 'Manifiesto de Embarque',    color: '#1565C0' },
@@ -884,7 +884,7 @@ async function cargarTodo(orgId: string, desde: string, hasta: string): Promise<
     })
   }
 
-  // M82–M86 (formatos por ítem, prefrío por turbina, no conforme, conservador y manifiesto por tarima)
+  // M82–M86 (formatos por ítem, prefrío por túnel, no conforme, conservador y manifiesto por tarima)
   const [e82, g83, p84, l85, m86] = await Promise.all([
     tbl('m82_entregas').select('rancho_id, fecha, empresa, ranchos(nombre)')
       .eq('org_id', orgId).eq('estado', 'ACEPTADA').gte('fecha', desde).lte('fecha', hasta).limit(2000),
@@ -912,7 +912,7 @@ async function cargarTodo(orgId: string, desde: string, hasta: string): Promise<
     }
   }
   porDia((e82 as any)?.data ?? [], 'M82', (n, emp) => `Recepción diaria por ítem · ${n} entrega(s)${emp.length ? ' · ' + emp.join(', ') : ''}`)
-  porDia((g83 as any)?.data ?? [], 'M83', (n) => `Prefrío por turbina · ${n} grupo(s)`)
+  porDia((g83 as any)?.data ?? [], 'M83', (n) => `Prefrío por túnel · ${n} grupo(s)`)
   porDia((l85 as any)?.data ?? [], 'M85', (n) => `Temperatura del conservador · ${n} lectura(s)`)
   for (const r of (p84 as any)?.data ?? []) {
     todos.push({ key: `M84-${r.id}`, modulo: 'M84', rancho_id: r.rancho_id, rancho_nombre: (r.ranchos as any)?.nombre ?? '—', fecha: r.fecha,
