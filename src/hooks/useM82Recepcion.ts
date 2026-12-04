@@ -248,7 +248,7 @@ export function mensajeErrorM82(e: any): { tipo: 'warning' | 'error'; texto: str
     ['M82_SIN_ITEMS', 'warning', 'Agrega al menos un ítem'],
     ['M82_ENTREGA_CERRADA', 'warning', 'La entrega ya tiene dictamen; solo se editan observaciones'],
     ['M82_PAPELETA_ABIERTA', 'warning', 'La entrega tiene papeletas de no conforme sin dictamen; dictamínalas en Producto No Conforme'],
-    ['M82_RECHAZO_CAJAS_PAPELETA', 'warning', 'Las cajas rechazadas no coinciden con las cajas de las papeletas de no conforme de la entrega'],
+    ['M82_RECHAZO_CAJAS_PAPELETA', 'warning', 'Las cajas de una papeleta ya no son las de su ítem; termina el dictamen en Producto No Conforme.'],
     ['M82_RECHAZO_CAJAS', 'warning', 'Las cajas rechazadas de cada ítem deben ser un número entero entre 1 y sus cajas físicas'],
     ['M82_RECHAZO_LIBERADA', 'warning', 'La entrega ya tiene fruta liberada; termina el dictamen en Producto No Conforme'],
     ['M82_RECHAZO: Un ítem viene dos veces', 'warning', 'Un ítem aparece dos veces en la lista de rechazos'],

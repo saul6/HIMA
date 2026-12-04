@@ -239,7 +239,7 @@ export function RecepcionPorItem() {
       if (estado === 'RECHAZADA') previas = Number((await rechazarEntregaM82(sel, dictamen, obs, dispTotal))?.papeletas_previas ?? 0)
       else await dictaminarEntregaM82(sel, dictamen)
       toast.success(estado === 'ACEPTADA' ? 'Entrega aceptada' : estado === 'RETENIDA' ? 'Entrega retenida'
-        : previas > 0 ? `Entrega rechazada (tenía ${previas} papeleta(s) previa(s) de no conforme)` : 'Entrega rechazada')
+        : previas > 0 ? `Entrega rechazada. ${previas} ${previas === 1 ? 'papeleta que ya estaba retenida quedó rechazada' : 'papeletas que ya estaban retenidas quedaron rechazadas'} en Producto No Conforme.` : 'Entrega rechazada')
       setSheet(null)
       if (estado === 'ACEPTADA') {
         try { const g = await autoArmarM82(sel.id); if (g.length) setArmado({ productor: sel.codigo_productor, empresa: sel.empresa, grupos: g }) }
