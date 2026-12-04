@@ -32,6 +32,7 @@ interface Renglon {
   clasif: string
   pase: boolean
   cajas: Map<string, number>
+  rech: Map<string, number>   // cajas rechazadas por ítem (papeleta de no conforme)
   be: boolean | null
   l: boolean | null
   lp: boolean | null
@@ -44,6 +45,7 @@ interface Segmento {
   renglones: Renglon[]
   totDia: Map<string, number>
   totPase: Map<string, number>
+  totRech: Map<string, number>
   continuacion: number    // 0 = hoja principal
 }
 
@@ -56,14 +58,15 @@ const chunk = <T,>(a: T[], n: number): T[][] => {
 
 /** Total por código separando pase de andén (criterio pendiente de confirmar con el cliente; aislado aquí). */
 function totales(renglones: Renglon[], codigos: string[]) {
-  const dia = new Map<string, number>(), pase = new Map<string, number>()
-  for (const c of codigos) { dia.set(c, 0); pase.set(c, 0) }
+  const dia = new Map<string, number>(), pase = new Map<string, number>(), rech = new Map<string, number>()
+  for (const c of codigos) { dia.set(c, 0); pase.set(c, 0); rech.set(c, 0) }
   for (const r of renglones) for (const c of codigos) {
     const v = r.cajas.get(c) ?? 0
     const m = r.pase ? pase : dia
     m.set(c, (m.get(c) ?? 0) + v)
+    rech.set(c, (rech.get(c) ?? 0) + (r.rech.get(c) ?? 0))
   }
-  return { dia, pase }
+  return { dia, pase, rech }
 }
 
 export function construirSegmentos(d: M82DatosPDF): Segmento[] {
@@ -73,20 +76,23 @@ export function construirSegmentos(d: M82DatosPDF): Segmento[] {
     const renglones: Renglon[] = []
     for (const e of d.entregas) {
       const porClasif = new Map<string, Map<string, number>>()
+      const rechClasif = new Map<string, Map<string, number>>()
       for (const l of e.lineas) {
         if (l.bloque_clave !== b.clave) continue
-        if ((l.cajas_confirmadas ?? 0) <= 0) continue   // ítem rechazado en papeleta de no conforme
+        const rech = l.cajas_rechazadas ?? 0
+        if ((l.cajas_confirmadas ?? 0) <= 0 && rech <= 0) continue   // sin cajas aceptadas ni rechazadas con papeleta
         const cl = l.clasificacion ?? ''
-        if (!porClasif.has(cl)) porClasif.set(cl, new Map())
+        if (!porClasif.has(cl)) { porClasif.set(cl, new Map()); rechClasif.set(cl, new Map()) }
         const m = porClasif.get(cl)!
         m.set(l.codigo, (m.get(l.codigo) ?? 0) + (l.cajas_confirmadas ?? 0))
+        if (rech > 0) rechClasif.get(cl)!.set(l.codigo, (rechClasif.get(cl)!.get(l.codigo) ?? 0) + rech)
       }
       for (const cl of ['CONV', 'ORG']) {
         const m = porClasif.get(cl)
         if (!m) continue
         renglones.push({
           hora: e.hora, productor: e.codigo_productor, clasif: cl === 'ORG' ? 'Org' : 'Conv', pase: e.pase_anden,
-          cajas: m, be: e.limp_be, l: e.limp_l, lp: e.limp_lp, quien: d.nombres[e.creado_por ?? ''] ?? '',
+          cajas: m, rech: rechClasif.get(cl)!, be: e.limp_be, l: e.limp_l, lp: e.limp_lp, quien: d.nombres[e.creado_por ?? ''] ?? '',
         })
       }
     }
@@ -97,9 +103,9 @@ export function construirSegmentos(d: M82DatosPDF): Segmento[] {
     let n = 0
     for (const cods of chunk(codigos, b.max_columnas)) {
       const conDatos = renglones.filter((r) => cods.length === 0 || cods.some((c) => r.cajas.has(c)))
-      const { dia, pase } = totales(conDatos, cods)
+      const { dia, pase, rech } = totales(conDatos, cods)
       for (const filas of chunk(conDatos, b.max_renglones)) {
-        segs.push({ bloque: b, codigos: cods, renglones: filas, totDia: dia, totPase: pase, continuacion: n++ })
+        segs.push({ bloque: b, codigos: cods, renglones: filas, totDia: dia, totPase: pase, totRech: rech, continuacion: n++ })
       }
     }
   }
@@ -137,6 +143,10 @@ function TablaBloque({ s, items, extras }: { s: Segmento; items: M82Item[]; extr
     ['Recepción del día', ...cols.map((c) => (c ? String(s.totDia.get(c) ?? 0) : ''))],
     ['Pase aduanal', ...cols.map((c) => (c ? String(s.totPase.get(c) ?? 0) : ''))],
   ]
+  // Rechazadas del día: solo si hubo cajas rechazadas en este bloque (el formato sin rechazos queda igual).
+  if (cols.some((c) => c && (s.totRech.get(c) ?? 0) > 0)) {
+    filasTot.push(['Rechazadas del día', ...cols.map((c) => (c ? String(s.totRech.get(c) ?? 0) : ''))])
+  }
   // "# 010" es el código del ítem (formato oficial); debajo, en letra pequeña, su presentación.
   const presentacion = new Map(items.map((i) => [i.codigo, i.presentacion]))
   const claveItems = cols.filter((c): c is string => !!c && !!presentacion.get(c)).map((c) => `# ${c} ${presentacion.get(c)}`).join('  ·  ')
@@ -146,7 +156,7 @@ function TablaBloque({ s, items, extras }: { s: Segmento; items: M82Item[]; extr
   const anchoTot = 150 + anchoItem * Math.max(cols.length, 1)
   // Un bloque corto (título + tabla + totales) no se parte entre páginas: pasa completo a la siguiente si no cabe.
   // Con observaciones, leyenda y firmas (última hoja) o si es largo, solo viajan juntos el último renglón y lo que sigue.
-  const altoEstimado = 28 + 32 + s.renglones.length * 25 + 90 + (extras ? 260 : 0)
+  const altoEstimado = 28 + 32 + s.renglones.length * 25 + 90 + (filasTot.length > 2 ? 14 : 0) + (extras ? 260 : 0)
   const completo = altoEstimado <= 330
   return (
     <View {...(completo ? { wrap: false } : {})} style={SIN_ENCOGER}>

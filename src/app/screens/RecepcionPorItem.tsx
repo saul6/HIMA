@@ -22,7 +22,7 @@ import { codigoFormato } from '@/lib/codigoFormato'
 import { hoyMX } from '@/lib/fecha'
 import { fechaCorta } from '@/lib/formato'
 import {
-  useM82Catalogo, useM82Entregas, crearEntregaM82, dictaminarEntregaM82, aceptarConRechazosM82, borrarEntregaM82, mensajeErrorM82,
+  useM82Catalogo, useM82Entregas, crearEntregaM82, dictaminarEntregaM82, aceptarConRechazosM82, rechazarEntregaM82, borrarEntregaM82, mensajeErrorM82,
   cargarHojasM82, firmarHojaM82, autoArmarM82, cargarFirmantesM82, designarFirmanteM82,
   type M82Entrega, type M82Estado, type M82Item, type M82Hoja, type M82RolHoja, type M82AutoGrupo, type M82Firmante,
 } from '@/hooks/useM82Recepcion'
@@ -186,18 +186,20 @@ export function RecepcionPorItem() {
   const [lp, setLp] = useState<boolean | null>(null)
   const [pase, setPase] = useState(false)
   const [obs, setObs] = useState('')
-  const [rech, setRech] = useState<Record<string, { motivo: string; disposicion: string }>>({})  // linea_id → rechazo
+  const [rech, setRech] = useState<Record<string, { motivo: string; disposicion: string; cajas: string | null }>>({})  // linea_id → rechazo (cajas null = todas las físicas del ítem)
+  const [dispTotal, setDispTotal] = useState('Devolución al productor')
 
   function abrirDictamen(e: M82Entrega) {
     setSel(e)
     setCajasConf(Object.fromEntries(e.lineas.map(l => [l.id, String(l.cajas_confirmadas ?? l.cajas_declaradas)])))
-    setBe(e.limp_be); setLim(e.limp_l); setLp(e.limp_lp); setPase(e.pase_anden); setObs(e.observaciones ?? ''); setRech({})
+    setBe(e.limp_be); setLim(e.limp_l); setLp(e.limp_lp); setPase(e.pase_anden); setObs(e.observaciones ?? ''); setRech({}); setDispTotal('Devolución al productor')
     setSheet('dictamen')
   }
 
   async function dictaminar(estado: 'ACEPTADA' | 'RETENIDA' | 'RECHAZADA') {
     if (!sel) return
     if (estado === 'RECHAZADA' && !obs.trim()) { toast.warning('Escribe el motivo del rechazo en observaciones'); return }
+    if (estado === 'RECHAZADA' && dispTotal.trim().length < 3) { toast.warning('Indica la disposición (devolución u otra) de la fruta rechazada'); return }
     const cajas: Record<string, number> = {}
     for (const l of sel.lineas) {
       const v = cajasConf[l.id] ?? ''
@@ -205,26 +207,34 @@ export function RecepcionPorItem() {
       cajas[l.id] = Number(v)
     }
     const rechIds = Object.keys(rech)
+    const cajasRech: Record<string, number> = {}
     if (estado === 'ACEPTADA' && rechIds.length > 0) {
       for (const id of rechIds) {
         const l = sel.lineas.find(x => x.id === id)
+        const fis = cajas[id] ?? 0
+        const n = rech[id].cajas == null ? fis : Number(rech[id].cajas)
+        if (!Number.isInteger(n) || n < 1 || n > fis) { toast.error(`Las cajas rechazadas de ${l?.codigo ?? 'el ítem'} deben ser un entero entre 1 y ${fis}`); return }
+        cajasRech[id] = n
         if (rech[id].motivo.trim().length < 3) { toast.error(`Escribe el motivo del rechazo de ${l?.codigo ?? 'el ítem'}`); return }
         if (rech[id].disposicion.trim().length < 3) { toast.error(`Indica la disposición de ${l?.codigo ?? 'el ítem'}`); return }
       }
-      if (rechIds.length >= sel.lineas.length) { toast.warning('Si se rechazan todos los ítems, usa «Rechazar» para toda la entrega'); return }
+      const aceptadas = sel.lineas.reduce((a, l) => a + (cajas[l.id] ?? 0) - (cajasRech[l.id] ?? 0), 0)
+      if (aceptadas <= 0) { toast.warning('Si se rechaza toda la fruta, usa «Rechazar» para toda la entrega'); return }
     }
     setGuardando(true)
     try {
       if (estado === 'ACEPTADA' && rechIds.length > 0) {
-        await aceptarConRechazosM82(sel, { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs },
-          rechIds.map(id => ({ linea_id: id, motivo: rech[id].motivo.trim(), disposicion: rech[id].disposicion.trim() })))
-        toast.success(`Entrega aceptada; ${rechIds.length} ítem(s) rechazado(s) con su papeleta de no conforme`)
+        const r = await aceptarConRechazosM82(sel, { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs },
+          rechIds.map(id => ({ linea_id: id, cajas: cajasRech[id], motivo: rech[id].motivo.trim(), disposicion: rech[id].disposicion.trim() })))
+        toast.success(`Entrega aceptada: ${r?.cajas_aceptadas ?? '—'} cajas aceptadas y ${r?.cajas_rechazadas ?? '—'} rechazadas, con su papeleta de no conforme`)
         setSheet(null)
         try { const g = await autoArmarM82(sel.id); if (g.length) setArmado({ productor: sel.codigo_productor, empresa: sel.empresa, grupos: g }) } catch { /* el armado se puede hacer después */ }
         await refetch()
         return
       }
-      await dictaminarEntregaM82(sel, { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs })
+      const dictamen = { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs }
+      if (estado === 'RECHAZADA') await rechazarEntregaM82(sel, dictamen, obs, dispTotal)
+      else await dictaminarEntregaM82(sel, dictamen)
       toast.success(estado === 'ACEPTADA' ? 'Entrega aceptada' : estado === 'RETENIDA' ? 'Entrega retenida' : 'Entrega rechazada')
       setSheet(null)
       if (estado === 'ACEPTADA') {
@@ -260,6 +270,7 @@ export function RecepcionPorItem() {
     }
     return bloques.map(b => ({ titulo: b.titulo, total: m.get(b.clave) ?? 0 })).filter(x => x.total > 0)
   }, [entregas, bloques])
+  const totalRechazadas = useMemo(() => entregas.reduce((a, e) => a + e.lineas.reduce((b, l) => b + l.cajas_rechazadas, 0), 0), [entregas])
 
   return (
     <div className="flex flex-col min-h-full bg-background pb-safe-nav">
@@ -294,12 +305,13 @@ export function RecepcionPorItem() {
           </button>
         </div>
 
-        {totales.length > 0 && (
+        {(totales.length > 0 || totalRechazadas > 0) && (
           <div className="order-1 rounded-[0.625rem] border border-border bg-card p-3 flex flex-wrap items-center gap-x-4 gap-y-1">
             <span className="hidden text-xs text-muted-foreground min-[1224px]:inline">Recibido hoy</span>
             {totales.map(t => (
-              <span key={t.titulo} className="text-xs"><span className="text-muted-foreground">{t.titulo}:</span> <b>{t.total}</b> cajas</span>
+              <span key={t.titulo} className="text-xs"><span className="text-muted-foreground">{t.titulo}:</span> <b>{t.total}</b> cajas aceptadas</span>
             ))}
+            {totalRechazadas > 0 && <span className="text-xs"><span className="text-muted-foreground">Rechazadas:</span> <b style={{ color: 'var(--agro-danger-text)' }}>{totalRechazadas}</b> cajas</span>}
             <span className="hidden text-xs text-muted-foreground min-[1224px]:inline">{entregas.length} entrega{entregas.length !== 1 ? 's' : ''}</span>
           </div>
         )}
@@ -326,6 +338,7 @@ export function RecepcionPorItem() {
             {entregas.map(e => {
               const ui = ESTADO_UI[e.estado]
               const total = e.lineas.reduce((a, l) => a + (e.estado === 'ACEPTADA' ? (l.cajas_confirmadas ?? 0) : l.cajas_declaradas), 0)
+              const rechazadas = e.lineas.reduce((a, l) => a + l.cajas_rechazadas, 0)
               return (
                 <TarjetaRegistro
                   key={e.id}
@@ -343,7 +356,8 @@ export function RecepcionPorItem() {
                       <p className="text-xs text-muted-foreground truncate @min-[972px]/lista:hidden">{e.empresa} · {e.rancho_nombre} · {fechaCorta(e.fecha)}</p>
                       <div className="mt-1.5 hidden flex-wrap items-center gap-2 @min-[972px]/lista:flex">
                         <Etiqueta tono={ui.tono}>{ui.texto}</Etiqueta>
-                        <Etiqueta tono="neutral">{total} cajas</Etiqueta>
+                        <Etiqueta tono="neutral">{total} cajas{e.estado === 'ACEPTADA' ? ' aceptadas' : ''}</Etiqueta>
+                        {rechazadas > 0 && <Etiqueta tono="error">{rechazadas} rechazadas</Etiqueta>}
                         {e.pase_anden && <Etiqueta tono="neutral">Pase de andén</Etiqueta>}
                       </div>
                     </>
@@ -357,13 +371,13 @@ export function RecepcionPorItem() {
                         return (
                           <li key={l.id} className="text-xs flex justify-between gap-2">
                             <span className="truncate"><b>{l.codigo}</b> · {it?.presentacion ?? ''} <span className="text-muted-foreground">· {tituloBloque(it)} · {l.clasificacion === 'ORG' ? 'Org' : 'Conv'}</span></span>
-                            <span className="flex-shrink-0 font-semibold">{l.cajas_confirmadas ?? l.cajas_declaradas}{l.cajas_confirmadas != null && l.cajas_confirmadas !== l.cajas_declaradas ? ` (decl. ${l.cajas_declaradas})` : ''}</span>
+                            <span className="flex-shrink-0 font-semibold">{l.cajas_confirmadas ?? l.cajas_declaradas}{l.cajas_confirmadas != null && l.cajas_confirmadas !== l.cajas_declaradas ? ` (decl. ${l.cajas_declaradas})` : ''}{l.cajas_rechazadas > 0 && <span className="font-normal" style={{ color: 'var(--agro-danger-text)' }}> · rech. {l.cajas_rechazadas}</span>}</span>
                           </li>
                         )
                       })}
                     </ul>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-muted-foreground">{total} cajas{e.pase_anden ? ' · Pase de andén' : ''}</span>
+                      <span className="text-xs text-muted-foreground">{total} cajas{e.estado === 'ACEPTADA' ? ' aceptadas' : ''}{rechazadas > 0 ? ` · ${rechazadas} rechazadas` : ''}{e.pase_anden ? ' · Pase de andén' : ''}</span>
                       <div className="flex gap-2">
                         {e.estado === 'PRECAPTURA' && (
                           <button onClick={() => borrar(e)} aria-label="Borrar precaptura" className="p-2 rounded-lg border border-border">
@@ -626,7 +640,7 @@ export function RecepcionPorItem() {
                           Declaradas: {l.cajas_declaradas}
                           {sel.estado === 'PRECAPTURA' && (
                             <> · <button type="button" className="underline" style={r ? undefined : { color: 'var(--agro-danger-text)' }}
-                              onClick={() => setRech(x => { const n = { ...x }; if (n[l.id]) delete n[l.id]; else n[l.id] = { motivo: '', disposicion: 'Devolución al productor' }; return n })}>
+                              onClick={() => setRech(x => { const n = { ...x }; if (n[l.id]) delete n[l.id]; else n[l.id] = { motivo: '', disposicion: 'Devolución al productor', cajas: null }; return n })}>
                               {r ? 'No rechazar' : 'Rechazar este ítem'}</button></>
                           )}
                         </p>
@@ -637,7 +651,14 @@ export function RecepcionPorItem() {
                     </div>
                     {r && (
                       <div className="space-y-1">
-                        <p className="text-xs font-semibold" style={{ color: 'var(--agro-danger-text)' }}>Se rechaza: {cajasConf[l.id] || l.cajas_declaradas} cajas</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="text-xs font-semibold" style={{ color: 'var(--agro-danger-text)' }} htmlFor={`rech-${l.id}`}>Cajas rechazadas</label>
+                          <input id={`rech-${l.id}`} inputMode="numeric" pattern="[0-9]*"
+                            className="w-20 h-9 rounded-[0.625rem] border border-border-control bg-input-background px-2 text-sm text-right"
+                            value={r.cajas ?? (cajasConf[l.id] || String(l.cajas_declaradas))}
+                            onChange={e => setRech(x => ({ ...x, [l.id]: { ...x[l.id], cajas: e.target.value.replace(/\D/g, '') } }))} />
+                          <span className="text-xs text-muted-foreground">de {cajasConf[l.id] || l.cajas_declaradas} físicas · aceptadas: {Math.max(0, Number(cajasConf[l.id] || l.cajas_declaradas) - Number(r.cajas ?? (cajasConf[l.id] || l.cajas_declaradas)))}</span>
+                        </div>
                         <input className={fieldCls} maxLength={1000} placeholder="Motivo del rechazo *" value={r.motivo}
                           onChange={e => setRech(x => ({ ...x, [l.id]: { ...x[l.id], motivo: e.target.value } }))} />
                         <input className={fieldCls} maxLength={500} placeholder="Disposición (devolución u otra) *" value={r.disposicion}
@@ -663,6 +684,10 @@ export function RecepcionPorItem() {
               </label>
             </section>
             <section className="space-y-1">
+              <label className="text-xs text-muted-foreground font-semibold">Disposición si se rechaza toda la entrega</label>
+              <input className={fieldCls} maxLength={500} value={dispTotal} onChange={e => setDispTotal(e.target.value)} placeholder="Devolución u otra *" />
+            </section>
+            <section className="space-y-1">
               <label className="text-xs text-muted-foreground font-semibold">Observaciones</label>
               <textarea className="w-full rounded-[0.625rem] border border-border-control bg-input-background px-3 py-2 text-sm" rows={3} maxLength={2000}
                 value={obs} onChange={e => setObs(e.target.value)} placeholder="Motivo de retención o rechazo, fruta de campo o preenfriada..." />
@@ -671,7 +696,7 @@ export function RecepcionPorItem() {
               <Boton type="button" onClick={() => dictaminar('ACEPTADA')} cargando={guardando} className="w-full" disabled={lp === false}>
                 {Object.keys(rech).length ? `Aceptar entrega y rechazar ${Object.keys(rech).length} ítem(s)` : 'Aceptar entrega'}
               </Boton>
-              {Object.keys(rech).length > 0 && <p className="text-xs text-muted-foreground">Cada ítem rechazado queda con 0 cajas y con su papeleta en Producto No Conforme.</p>}
+              {Object.keys(rech).length > 0 && <p className="text-xs text-muted-foreground">Solo las cajas rechazadas generan papeleta en Producto No Conforme; el resto del ítem queda aceptado.</p>}
               <div className="flex gap-2">
                 {sel.estado === 'PRECAPTURA' && (
                   <Boton type="button" variante="secundario" onClick={() => dictaminar('RETENIDA')} disabled={guardando || Object.keys(rech).length > 0} className="flex-1">Retener</Boton>
