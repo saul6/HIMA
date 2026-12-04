@@ -1,4 +1,4 @@
-// M83 · Prefrío por turbina. Iniciar: elegir fruta aceptada (M82) → turbina → tarimas/cajas → temperatura de fruta.
+// M83 · Prefrío por túnel. Iniciar: elegir fruta aceptada (M82) → túnel → tarimas/cajas → temperatura de fruta.
 // Finalizar: desde la tarjeta del grupo, temperatura de salida y lo que sale (total o parcial).
 import { useEffect, useMemo, useState } from 'react'
 import { X, Loader2, FileDown, Snowflake, TriangleAlert, Plus, Ban } from 'lucide-react'
@@ -156,7 +156,7 @@ export function PrefrioTurbinas() {
   async function iniciarTrasDeclarar(id: string, t: number) {
     try {
       await iniciarGrupoM83(id, cambiarHoraDecl ? isoDesdeHoraLocal(hoyMX(), horaDecl) : null)
-      toast.success(`Prefrío iniciado en turbina ${t}`)
+      toast.success(`Prefrío iniciado en túnel ${t}`)
     } catch (e) {
       toast.warning(`Se guardó la entrada, pero no se pudo iniciar: ${mensajeErrorM83(e).texto}. Inícialo desde "Por entrar".`, { duration: 9000 })
     }
@@ -167,7 +167,7 @@ export function PrefrioTurbinas() {
     if (!ranchoId) { toast.error(`Selecciona ${terminosSitio.genero === 'f' ? 'una' : 'un'} ${terminosSitio.singular}`); return }
     if (fuente === 'TARIMAS') {
       if (tSel.length === 0) { toast.error('Elige las tarimas que entran'); return }
-      if (!turbina) { toast.error('Elige la turbina'); return }
+      if (!turbina) { toast.error('Elige el túnel'); return }
       if (modo === 'GUIADO' && !lecturasLlenas) { toast.error('Completa las lecturas superior, medio e inferior'); return }
       if (modo === 'COMPACTO' && !esNum(promedio)) { toast.error('Captura el promedio medido de la fruta'); return }
       setGuardando(true)
@@ -187,7 +187,7 @@ export function PrefrioTurbinas() {
       const c = sel[d.linea_id]
       if (!/^\d+$/.test(c) || Number(c) <= 0 || Number(c) > d.saldo) { toast.error(`Cajas inválidas para ${d.codigo} (${d.hora}); disponibles ${d.saldo}`); return }
     }
-    if (!turbina) { toast.error('Elige la turbina'); return }
+    if (!turbina) { toast.error('Elige el túnel'); return }
     if (nTarimas <= 0) { toast.error('Indica el número de tarimas que entran'); return }
     if (modo === 'GUIADO' && !lecturasLlenas) { toast.error('Completa las lecturas superior, medio e inferior'); return }
     if (modo === 'COMPACTO' && !esNum(promedio)) { toast.error('Captura el promedio medido de la fruta'); return }
@@ -220,7 +220,7 @@ export function PrefrioTurbinas() {
     setGuardando(true)
     try {
       await iniciarGrupoM83(porIniciar.id, cambiarHora ? isoDesdeHoraLocal(hoyMX(), horaEnt) : null)
-      toast.success(`Prefrío iniciado en turbina ${porIniciar.turbina}`)
+      toast.success(`Prefrío iniciado en túnel ${porIniciar.turbina}`)
       setSheet(null)
       if (fecha !== hoyMX()) setFecha(hoyMX()); else await refetch()
     } catch (e) { avisar(e) } finally { setGuardando(false) }
@@ -277,7 +277,7 @@ export function PrefrioTurbinas() {
   }
 
   async function cancelar(g: M83Grupo) {
-    const motivo = window.prompt(`Cancelar el grupo ${g.combinada ? 'combinado' : '#' + g.codigo} de turbina ${g.turbina}. Motivo:`)
+    const motivo = window.prompt(`Cancelar el grupo ${g.combinada ? 'combinado' : '#' + g.codigo} de túnel ${g.turbina}. Motivo:`)
     if (motivo === null) return
     try { await cancelarPrefrioM83(g.id, motivo); toast.success('Grupo cancelado; sus cajas vuelven a estar disponibles'); await refetch() } catch (e) { avisar(e) }
   }
@@ -306,7 +306,7 @@ export function PrefrioTurbinas() {
 
   return (
     <div className="flex flex-col min-h-full bg-background pb-safe-nav">
-      <ModuloHeader tituloFallback="Entradas y Salidas de Prefrío por Turbina" subtitulo={`${codigoFmt} · ${config.camara_nombre}`}
+      <ModuloHeader tituloFallback="Entradas y Salidas de Prefrío" subtitulo={`${codigoFmt} · ${config.camara_nombre}`}
         acciones={<BotonExportarConsolidado variante="encabezado" onClick={() => setConsolidadoOpen(true)} />} />
 
       <div className="px-4 pt-3 min-[1224px]:hidden"><BotonExportarConsolidado onClick={() => setConsolidadoOpen(true)} /></div>
@@ -372,7 +372,7 @@ export function PrefrioTurbinas() {
                       <p className="text-xs text-muted-foreground truncate">{g.empresa} · {g.clasificacion} · {g.tarimas} tar. · {g.cajas} cajas · {fmtTemp(g.temp_entrada_valor, g.temp_entrada_unidad)}</p>
                     </div>
                     <span className="text-xs px-2 py-0.5 rounded-full font-semibold flex-shrink-0"
-                      style={{ backgroundColor: 'var(--muted)', color: 'var(--foreground)' }}>Turbina {g.turbina}</span>
+                      style={{ backgroundColor: 'var(--muted)', color: 'var(--foreground)' }}>Túnel {g.turbina}</span>
                   </div>
                   <div className="flex gap-2">
                     <Boton type="button" tamano="sm" className="flex-1" onClick={() => abrirIniciar2(g)}>Iniciar prefrío</Boton>
@@ -415,7 +415,7 @@ export function PrefrioTurbinas() {
                         <p className="text-xs text-muted-foreground truncate">{g.empresa}</p>
                       </div>
                       <span className="text-xs px-2 py-0.5 rounded-full font-semibold flex-shrink-0"
-                        style={{ backgroundColor: 'var(--agro-info-fill)', color: 'var(--agro-info-text)' }}>Turbina {g.turbina}</span>
+                        style={{ backgroundColor: 'var(--agro-info-fill)', color: 'var(--agro-info-text)' }}>Túnel {g.turbina}</span>
                     </div>
                     <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
                       <span><b>{g.clasificacion}</b></span>
@@ -461,7 +461,7 @@ export function PrefrioTurbinas() {
                   <tr className="border-b border-border text-xs text-muted-foreground">
                     <th className="px-4 py-2.5 font-medium">Ítem</th>
                     <th className="px-4 py-2.5 font-medium">Tipo</th>
-                    <th className="px-4 py-2.5 font-medium">Turbina</th>
+                    <th className="px-4 py-2.5 font-medium">Túnel</th>
                     <th className="px-4 py-2.5 font-medium">Tarimas · cajas</th>
                     <th className="px-4 py-2.5 font-medium">Entrada</th>
                     <th className="px-4 py-2.5 font-medium">Salida</th>
@@ -579,10 +579,10 @@ export function PrefrioTurbinas() {
 
           {refX && (<>
             <section className="space-y-2">
-              <TituloSeccion>2 · Turbina y tarimas</TituloSeccion>
+              <TituloSeccion>2 · Túnel y tarimas</TituloSeccion>
               <div className="flex gap-2 flex-wrap">
                 {turbinas.map(t => (
-                  <Chip key={t} activo={turbina === t} disabled={!turbinasValidas.includes(t)} onClick={() => setTurbina(t)}>Turbina {t} · {ocupacion(t)}/{config.capacidad_turbina}</Chip>
+                  <Chip key={t} activo={turbina === t} disabled={!turbinasValidas.includes(t)} onClick={() => setTurbina(t)}>Túnel {t} · {ocupacion(t)}/{config.capacidad_turbina}</Chip>
                 ))}
               </div>
               {turbina && nTarimas > 0 && (() => {
@@ -593,12 +593,12 @@ export function PrefrioTurbinas() {
                   <div className="rounded-[0.625rem] p-2 text-xs flex items-start gap-2" style={ESTILO_NIVEL[nv]}>
                     <TriangleAlert className="w-4 h-4 flex-shrink-0" />
                     <span>{nv === 'lleno'
-                      ? `Turbina ${turbina} con ${despues} tarimas: ${despues > config.capacidad_turbina ? 'rebasa' : 'llega a'} su capacidad de ${config.capacidad_turbina}. Con más tarimas se puede ver afectado el tiempo de preenfriamiento.`
-                      : `Turbina ${turbina} con ${despues} de ${config.capacidad_turbina} tarimas: considera comenzar a colocar en otra turbina.`}</span>
+                      ? `Túnel ${turbina} con ${despues} tarimas: ${despues > config.capacidad_turbina ? 'rebasa' : 'llega a'} su capacidad de ${config.capacidad_turbina}. Con más tarimas se puede ver afectado el tiempo de preenfriamiento.`
+                      : `Túnel ${turbina} con ${despues} de ${config.capacidad_turbina} tarimas: considera comenzar a colocar en otro túnel.`}</span>
                   </div>
                 )
               })()}
-              <p className="text-xs text-muted-foreground">{refX.clasificacion === 'ORG' ? 'Orgánico: solo turbina ' + config.turbinas_org.join(', ') : 'Convencional: turbinas ' + config.turbinas_conv.join(', ')}</p>
+              <p className="text-xs text-muted-foreground">{refX.clasificacion === 'ORG' ? 'Orgánico: solo túnel ' + config.turbinas_org.join(', ') : 'Convencional: túneles ' + config.turbinas_conv.join(', ')}</p>
               {fuente === 'CAJAS' && <div className="flex gap-3 items-end">
                 <div className="flex-1 space-y-1">
                   <label className="text-xs text-muted-foreground font-semibold">N° de tarimas que entran *</label>
@@ -672,7 +672,7 @@ export function PrefrioTurbinas() {
           <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-5" style={{ flex: 1 }}>
             <div className="text-sm space-y-0.5">
               <p className="font-semibold">{porIniciar.combinada ? 'Combinada' : `#${porIniciar.codigo}`} · {porIniciar.fruta ?? ''} {porIniciar.presentacion}</p>
-              <p className="text-xs text-muted-foreground">Turbina {porIniciar.turbina} · {porIniciar.tarimas} tar. · {porIniciar.cajas} cajas · entrada {fmtTemp(porIniciar.temp_entrada_valor, porIniciar.temp_entrada_unidad)}</p>
+              <p className="text-xs text-muted-foreground">Túnel {porIniciar.turbina} · {porIniciar.tarimas} tar. · {porIniciar.cajas} cajas · entrada {fmtTemp(porIniciar.temp_entrada_valor, porIniciar.temp_entrada_unidad)}</p>
             </div>
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground font-semibold">Hora de entrada</label>
@@ -696,7 +696,7 @@ export function PrefrioTurbinas() {
           <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-5" style={{ flex: 1 }}>
             <div className="text-sm space-y-0.5">
               <p className="font-semibold">#{grupo.codigo} · {grupo.fruta ?? ''} {grupo.presentacion} · {grupo.clasificacion}</p>
-              <p className="text-xs text-muted-foreground">Turbina {grupo.turbina} · entrada {horaLocal(grupo.entrada_en ?? '')} · {fmtTemp(grupo.temp_entrada_valor, grupo.temp_entrada_unidad)} · en prefrío {grupo.quedan_tarimas} tar. / {grupo.quedan_cajas} cajas</p>
+              <p className="text-xs text-muted-foreground">Túnel {grupo.turbina} · entrada {horaLocal(grupo.entrada_en ?? '')} · {fmtTemp(grupo.temp_entrada_valor, grupo.temp_entrada_unidad)} · en prefrío {grupo.quedan_tarimas} tar. / {grupo.quedan_cajas} cajas</p>
             </div>
             <section className="space-y-2">
               <TituloSeccion>Lo que sale</TituloSeccion>

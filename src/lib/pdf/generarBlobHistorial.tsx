@@ -455,7 +455,7 @@ export async function generarBlobParaRef(ref: PDFRef, orgId: string, codigoClave
     case 'M76': return generarBlobMantenimientoEquiposGG(ref.id, orgId, codigoClave)
     case 'M77': return generarBlobEmpleadosGG(ref.id, orgId, codigoClave)
     case 'M78': return generarBlobNotaTrazabilidad(ref.id, orgId, codigoClave)
-    case 'M82': { const b = await blobRecepcionPorItem(orgId, ref.fecha, codigoClave); if (!b) throw new Error('Sin entregas aceptadas en esa fecha'); return b }
+    case 'M82': { const b = await blobRecepcionPorItem(orgId, ref.fecha, codigoClave); if (!b) throw new Error('Sin entregas en esa fecha'); return b }
     case 'M83': { const b = await blobPrefrioTurbinas(orgId, ref.fecha, codigoClave); if (!b) throw new Error('Sin prefrío en esa fecha'); return b }
     case 'M84': return blobPapeletaM84(ref.id, orgId, codigoClave)
     case 'M85': return blobTemperaturaConservadorDia(orgId, ref.fecha, codigoClave)

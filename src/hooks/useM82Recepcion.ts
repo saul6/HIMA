@@ -38,6 +38,8 @@ export interface M82Linea {
   clasificacion: 'ORG' | 'CONV' | null
   cajas_declaradas: number
   cajas_confirmadas: number | null
+  /** Cajas rechazadas de este ítem (suma de sus papeletas de ingreso RECHAZADA en M84). */
+  cajas_rechazadas: number
   orden: number
 }
 
@@ -105,11 +107,18 @@ export async function cargarEntregasM82(orgId: string, fecha: string): Promise<M
     .eq('fecha', fecha)
     .order('hora')
   if (error) throw error
+  // Rechazadas por ítem: lo que quedó en papeletas de ingreso RECHAZADA (la línea solo conserva las aceptadas).
+  const rechazadas = new Map<string, number>()
+  const ids = (data ?? []).map((e: any) => e.id as string)
+  if (ids.length) {
+    const { data: pap } = await tbl('m84_papeletas').select('linea_id, cajas').in('entrega_id', ids).eq('origen', 'INGRESO').eq('estado', 'RECHAZADA')
+    for (const x of pap ?? []) rechazadas.set(x.linea_id, (rechazadas.get(x.linea_id) ?? 0) + Number(x.cajas))
+  }
   return (data ?? []).map((e: any) => ({
     ...e,
     hora: String(e.hora ?? '').slice(0, 5),
     rancho_nombre: e.ranchos?.nombre ?? '—',
-    lineas: ((e.m82_entrega_lineas ?? []) as M82Linea[]).slice().sort((a, b) => a.orden - b.orden),
+    lineas: ((e.m82_entrega_lineas ?? []) as M82Linea[]).map(l => ({ ...l, cajas_rechazadas: rechazadas.get(l.id) ?? 0 })).sort((a, b) => a.orden - b.orden),
   }))
 }
 
@@ -201,11 +210,25 @@ export async function dictaminarEntregaM82(entrega: M82Entrega, d: DictamenM82, 
   if (e2) throw e2
 }
 
-/** Acepta la entrega rechazando solo algunos ítems (papeleta PRO-07 por ítem, en una sola operación). */
-export async function aceptarConRechazosM82(entrega: M82Entrega, d: DictamenM82, rechazos: { linea_id: string; motivo: string; disposicion: string }[]): Promise<void> {
+export interface RechazoM82 { linea_id: string; cajas: number; motivo: string; disposicion: string }
+export interface ResultadoAceptarM82 { estado: string; rechazados: number; cajas_rechazadas: number; cajas_aceptadas: number }
+
+/** Acepta la entrega rechazando cajas de algunos ítems (papeleta por lo rechazado, en una sola operación). `cajas` va como número. */
+export async function aceptarConRechazosM82(entrega: M82Entrega, d: DictamenM82, rechazos: RechazoM82[]): Promise<ResultadoAceptarM82> {
   await dictaminarEntregaM82(entrega, d, true)  // guarda cajas físicas, limpieza y observaciones; el estado lo pone la RPC
-  const { error } = await rpc('m82_aceptar_con_rechazos', { p_entrega: entrega.id, p_rechazos: rechazos })
+  const { data, error } = await rpc('m82_aceptar_con_rechazos', { p_entrega: entrega.id, p_rechazos: rechazos })
   if (error) throw error
+  return data as ResultadoAceptarM82
+}
+
+export interface ResultadoRechazoM82 { papeletas_previas?: number; [k: string]: unknown }
+
+/** Rechaza toda la entrega con papeleta por ítem (RPC). Sirve para precaptura y para retenidas; solo encargado o administrador pueden rechazar una retenida. */
+export async function rechazarEntregaM82(entrega: M82Entrega, d: DictamenM82, motivo: string, disposicion: string): Promise<ResultadoRechazoM82> {
+  await dictaminarEntregaM82(entrega, d, true)
+  const { data, error } = await rpc('m82_rechazar_entrega', { p_entrega: entrega.id, p_motivo: motivo.trim(), p_disposicion: disposicion.trim() })
+  if (error) throw error
+  return (data ?? {}) as ResultadoRechazoM82
 }
 
 export async function borrarEntregaM82(id: string): Promise<void> {
@@ -225,11 +248,19 @@ export function mensajeErrorM82(e: any): { tipo: 'warning' | 'error'; texto: str
     ['M82_SIN_ITEMS', 'warning', 'Agrega al menos un ítem'],
     ['M82_ENTREGA_CERRADA', 'warning', 'La entrega ya tiene dictamen; solo se editan observaciones'],
     ['M82_PAPELETA_ABIERTA', 'warning', 'La entrega tiene papeletas de no conforme sin dictamen; dictamínalas en Producto No Conforme'],
+    ['M82_RECHAZO_CAJAS_PAPELETA', 'warning', 'Las cajas de una papeleta ya no son las de su ítem; termina el dictamen en Producto No Conforme.'],
+    ['M82_RECHAZO_CAJAS', 'warning', 'Las cajas rechazadas de cada ítem deben ser un número entero entre 1 y sus cajas físicas'],
+    ['M82_RECHAZO_LIBERADA', 'warning', 'La entrega ya tiene fruta liberada; termina el dictamen en Producto No Conforme'],
+    ['M82_RECHAZO: Un ítem viene dos veces', 'warning', 'Un ítem aparece dos veces en la lista de rechazos'],
+    ['M84_DUPLICADA', 'warning', 'La entrega ya tiene sus papeletas de no conforme'],
     ['M82_TRANSICION', 'warning', 'Ese cambio de estado no está permitido'],
     ['FIRMA_REQUERIDA', 'warning', 'Registra tu firma en tu perfil primero'],
   ]
   for (const [clave, tipo, texto] of tabla) if (msg.includes(clave)) return { tipo, texto }
-  const m = /((?:M82|M87)_[A-Z_]+|FORBIDDEN|VALOR_INVALIDO):\s*(.*)$/s.exec(msg)
+  if (e?.code === '42501' || msg.includes('42501') || msg.includes('FORBIDDEN')) {
+    return { tipo: 'warning', texto: 'No tienes permiso para rechazar esta entrega; una entrega retenida solo la rechaza el encargado o el administrador' }
+  }
+  const m = /((?:M82|M84|M87)_[A-Z_]+|FORBIDDEN|VALOR_INVALIDO):\s*(.*)$/s.exec(msg)
   if (m) return { tipo: m[1] === 'FORBIDDEN' ? 'error' : 'warning', texto: m[2].trim() }
   if (msg.includes('TEXTO_MUY_LARGO')) return { tipo: 'warning', texto: msg.replace(/^.*TEXTO_MUY_LARGO:\s*/, '') }
   if (msg.includes('row-level security')) return { tipo: 'error', texto: 'No tienes permiso para esta instalación' }
