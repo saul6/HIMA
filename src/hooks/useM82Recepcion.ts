@@ -221,12 +221,14 @@ export async function aceptarConRechazosM82(entrega: M82Entrega, d: DictamenM82,
   return data as ResultadoAceptarM82
 }
 
-/** Rechaza toda la entrega con papeleta por ítem (RPC). Solo existe para entregas en precaptura; las retenidas conservan el cambio directo de estado. */
-export async function rechazarEntregaM82(entrega: M82Entrega, d: DictamenM82, motivo: string, disposicion: string): Promise<void> {
-  if (entrega.estado !== 'PRECAPTURA') { await dictaminarEntregaM82(entrega, d); return }
+export interface ResultadoRechazoM82 { papeletas_previas?: number; [k: string]: unknown }
+
+/** Rechaza toda la entrega con papeleta por ítem (RPC). Sirve para precaptura y para retenidas; solo encargado o administrador pueden rechazar una retenida. */
+export async function rechazarEntregaM82(entrega: M82Entrega, d: DictamenM82, motivo: string, disposicion: string): Promise<ResultadoRechazoM82> {
   await dictaminarEntregaM82(entrega, d, true)
-  const { error } = await rpc('m82_rechazar_entrega', { p_entrega: entrega.id, p_motivo: motivo.trim(), p_disposicion: disposicion.trim() })
+  const { data, error } = await rpc('m82_rechazar_entrega', { p_entrega: entrega.id, p_motivo: motivo.trim(), p_disposicion: disposicion.trim() })
   if (error) throw error
+  return (data ?? {}) as ResultadoRechazoM82
 }
 
 export async function borrarEntregaM82(id: string): Promise<void> {
@@ -246,13 +248,18 @@ export function mensajeErrorM82(e: any): { tipo: 'warning' | 'error'; texto: str
     ['M82_SIN_ITEMS', 'warning', 'Agrega al menos un ítem'],
     ['M82_ENTREGA_CERRADA', 'warning', 'La entrega ya tiene dictamen; solo se editan observaciones'],
     ['M82_PAPELETA_ABIERTA', 'warning', 'La entrega tiene papeletas de no conforme sin dictamen; dictamínalas en Producto No Conforme'],
+    ['M82_RECHAZO_CAJAS_PAPELETA', 'warning', 'Las cajas rechazadas no coinciden con las cajas de las papeletas de no conforme de la entrega'],
     ['M82_RECHAZO_CAJAS', 'warning', 'Las cajas rechazadas de cada ítem deben ser un número entero entre 1 y sus cajas físicas'],
+    ['M82_RECHAZO_LIBERADA', 'warning', 'La entrega ya tiene fruta liberada; termina el dictamen en Producto No Conforme'],
     ['M82_RECHAZO: Un ítem viene dos veces', 'warning', 'Un ítem aparece dos veces en la lista de rechazos'],
     ['M84_DUPLICADA', 'warning', 'La entrega ya tiene sus papeletas de no conforme'],
     ['M82_TRANSICION', 'warning', 'Ese cambio de estado no está permitido'],
     ['FIRMA_REQUERIDA', 'warning', 'Registra tu firma en tu perfil primero'],
   ]
   for (const [clave, tipo, texto] of tabla) if (msg.includes(clave)) return { tipo, texto }
+  if (e?.code === '42501' || msg.includes('42501') || msg.includes('FORBIDDEN')) {
+    return { tipo: 'warning', texto: 'No tienes permiso para rechazar esta entrega; una entrega retenida solo la rechaza el encargado o el administrador' }
+  }
   const m = /((?:M82|M84|M87)_[A-Z_]+|FORBIDDEN|VALOR_INVALIDO):\s*(.*)$/s.exec(msg)
   if (m) return { tipo: m[1] === 'FORBIDDEN' ? 'error' : 'warning', texto: m[2].trim() }
   if (msg.includes('TEXTO_MUY_LARGO')) return { tipo: 'warning', texto: msg.replace(/^.*TEXTO_MUY_LARGO:\s*/, '') }

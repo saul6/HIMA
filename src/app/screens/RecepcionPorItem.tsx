@@ -82,6 +82,8 @@ export function RecepcionPorItem() {
   const [fecha, setFecha] = useState(hoyMX())
   const { entregas, loading, error, refetch } = useM82Entregas(fecha)
   const esAdmin = profile?.rol === 'admin_org'
+  // Una entrega retenida solo la rechaza el encargado o el administrador; el operario no ve «Rechazar» ahí.
+  const puedeRechazarRetenida = esSuperAdmin || esAdmin || profile?.rol === 'asesor_tecnico'
   // ── Hojas del día (una por empresa) y sus firmas al final
   const [hojas, setHojas] = useState<M82Hoja[]>([])
   const ranchosDia = useMemo(() => Array.from(new Set(entregas.map(e => e.rancho_id))).sort().join(','), [entregas])
@@ -186,7 +188,7 @@ export function RecepcionPorItem() {
   const [lp, setLp] = useState<boolean | null>(null)
   const [pase, setPase] = useState(false)
   const [obs, setObs] = useState('')
-  const [rech, setRech] = useState<Record<string, { motivo: string; disposicion: string; cajas: string | null }>>({})  // linea_id → rechazo (cajas null = todas las físicas del ítem)
+  const [rech, setRech] = useState<Record<string, { motivo: string; disposicion: string; cajas: string }>>({})  // linea_id → rechazo (cajas empieza vacío y es obligatorio)
   const [dispTotal, setDispTotal] = useState('Devolución al productor')
 
   function abrirDictamen(e: M82Entrega) {
@@ -212,7 +214,7 @@ export function RecepcionPorItem() {
       for (const id of rechIds) {
         const l = sel.lineas.find(x => x.id === id)
         const fis = cajas[id] ?? 0
-        const n = rech[id].cajas == null ? fis : Number(rech[id].cajas)
+        const n = rech[id].cajas === '' ? NaN : Number(rech[id].cajas)
         if (!Number.isInteger(n) || n < 1 || n > fis) { toast.error(`Las cajas rechazadas de ${l?.codigo ?? 'el ítem'} deben ser un entero entre 1 y ${fis}`); return }
         cajasRech[id] = n
         if (rech[id].motivo.trim().length < 3) { toast.error(`Escribe el motivo del rechazo de ${l?.codigo ?? 'el ítem'}`); return }
@@ -233,9 +235,11 @@ export function RecepcionPorItem() {
         return
       }
       const dictamen = { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs }
-      if (estado === 'RECHAZADA') await rechazarEntregaM82(sel, dictamen, obs, dispTotal)
+      let previas = 0
+      if (estado === 'RECHAZADA') previas = Number((await rechazarEntregaM82(sel, dictamen, obs, dispTotal))?.papeletas_previas ?? 0)
       else await dictaminarEntregaM82(sel, dictamen)
-      toast.success(estado === 'ACEPTADA' ? 'Entrega aceptada' : estado === 'RETENIDA' ? 'Entrega retenida' : 'Entrega rechazada')
+      toast.success(estado === 'ACEPTADA' ? 'Entrega aceptada' : estado === 'RETENIDA' ? 'Entrega retenida'
+        : previas > 0 ? `Entrega rechazada (tenía ${previas} papeleta(s) previa(s) de no conforme)` : 'Entrega rechazada')
       setSheet(null)
       if (estado === 'ACEPTADA') {
         try { const g = await autoArmarM82(sel.id); if (g.length) setArmado({ productor: sel.codigo_productor, empresa: sel.empresa, grupos: g }) }
@@ -640,7 +644,7 @@ export function RecepcionPorItem() {
                           Declaradas: {l.cajas_declaradas}
                           {sel.estado === 'PRECAPTURA' && (
                             <> · <button type="button" className="underline" style={r ? undefined : { color: 'var(--agro-danger-text)' }}
-                              onClick={() => setRech(x => { const n = { ...x }; if (n[l.id]) delete n[l.id]; else n[l.id] = { motivo: '', disposicion: 'Devolución al productor', cajas: null }; return n })}>
+                              onClick={() => setRech(x => { const n = { ...x }; if (n[l.id]) delete n[l.id]; else n[l.id] = { motivo: '', disposicion: 'Devolución al productor', cajas: '' }; return n })}>
                               {r ? 'No rechazar' : 'Rechazar este ítem'}</button></>
                           )}
                         </p>
@@ -655,9 +659,9 @@ export function RecepcionPorItem() {
                           <label className="text-xs font-semibold" style={{ color: 'var(--agro-danger-text)' }} htmlFor={`rech-${l.id}`}>Cajas rechazadas</label>
                           <input id={`rech-${l.id}`} inputMode="numeric" pattern="[0-9]*"
                             className="w-20 h-9 rounded-[0.625rem] border border-border-control bg-input-background px-2 text-sm text-right"
-                            value={r.cajas ?? (cajasConf[l.id] || String(l.cajas_declaradas))}
+                            value={r.cajas} placeholder="0"
                             onChange={e => setRech(x => ({ ...x, [l.id]: { ...x[l.id], cajas: e.target.value.replace(/\D/g, '') } }))} />
-                          <span className="text-xs text-muted-foreground">de {cajasConf[l.id] || l.cajas_declaradas} físicas · aceptadas: {Math.max(0, Number(cajasConf[l.id] || l.cajas_declaradas) - Number(r.cajas ?? (cajasConf[l.id] || l.cajas_declaradas)))}</span>
+                          <span className="text-xs text-muted-foreground">de {cajasConf[l.id] || l.cajas_declaradas} físicas · aceptadas: {r.cajas === '' ? '—' : Math.max(0, Number(cajasConf[l.id] || l.cajas_declaradas) - Number(r.cajas))}</span>
                         </div>
                         <input className={fieldCls} maxLength={1000} placeholder="Motivo del rechazo *" value={r.motivo}
                           onChange={e => setRech(x => ({ ...x, [l.id]: { ...x[l.id], motivo: e.target.value } }))} />
@@ -701,7 +705,9 @@ export function RecepcionPorItem() {
                 {sel.estado === 'PRECAPTURA' && (
                   <Boton type="button" variante="secundario" onClick={() => dictaminar('RETENIDA')} disabled={guardando || Object.keys(rech).length > 0} className="flex-1">Retener</Boton>
                 )}
-                <Boton type="button" variante="secundario" onClick={() => dictaminar('RECHAZADA')} disabled={guardando} className="flex-1">Rechazar</Boton>
+                {(sel.estado !== 'RETENIDA' || puedeRechazarRetenida) && (
+                  <Boton type="button" variante="secundario" onClick={() => dictaminar('RECHAZADA')} disabled={guardando} className="flex-1">Rechazar</Boton>
+                )}
               </div>
             </div>
           </div>
