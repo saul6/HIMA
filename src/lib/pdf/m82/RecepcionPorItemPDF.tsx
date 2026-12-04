@@ -14,6 +14,15 @@ import { fechaPdf } from '@/lib/pdf/disenoNuevo/fechas'
 import type { M82Bloque, M82Entrega, M82Item } from '@/hooks/useM82Recepcion'
 import type { FirmaParaPdf } from '@/hooks/useFirmasRegistro'
 
+/** Entrega rechazada completa: sus ítems con las cajas rechazadas, el motivo y la disposición de la fruta. */
+export interface M82RechazadaPDF {
+  hora: string
+  productor: string
+  items: { codigo: string; presentacion: string; cajas: number }[]
+  motivo: string
+  disposicion: string
+}
+
 export interface M82DatosPDF {
   orgNombre: string
   fecha: string
@@ -21,6 +30,8 @@ export interface M82DatosPDF {
   bloques: M82Bloque[]
   items: M82Item[]
   entregas: M82Entrega[]          // solo ACEPTADAS de esa empresa y fecha
+  /** Entregas RECHAZADAS completas de esa empresa y fecha; la sección solo sale si hay. */
+  rechazadas?: M82RechazadaPDF[]
   nombres: Record<string, string> // profile_id -> nombre de quien realizó
   /** Firmas de la hoja (al final del día): Realiza, Revisa y Verifica, tres personas distintas. */
   firmas?: { realiza: FirmaParaPdf | null; revisa: FirmaParaPdf | null; verifica: FirmaParaPdf | null }
@@ -177,6 +188,24 @@ function TablaBloque({ s, items, extras }: { s: Segmento; items: M82Item[]; extr
   )
 }
 
+function SeccionRechazadas({ rechazadas }: { rechazadas: M82RechazadaPDF[] }) {
+  const columnas: ColumnaDato[] = [
+    { texto: 'Hora', ancho: 38, align: 'center' },
+    { texto: 'Código del productor', ancho: 62 },
+    { texto: 'Ítem', ancho: 150 },
+    { texto: 'Cajas rechazadas', ancho: 50, align: 'center' },
+    { texto: 'Motivo', ancho: 200, largo: false },
+    { texto: 'Disposición', ancho: 150, largo: false },
+  ]
+  const filas: CeldaDato[][] = rechazadas.flatMap((r) => (r.items.length ? r.items : [{ codigo: '', presentacion: '', cajas: 0 }]).map((it, i) => [
+    i === 0 ? r.hora : '', i === 0 ? r.productor : '',
+    it.codigo ? `# ${it.codigo}${it.presentacion ? ` · ${it.presentacion}` : ''}` : '',
+    it.codigo ? String(it.cajas) : '',
+    i === 0 ? r.motivo : '', i === 0 ? r.disposicion : '',
+  ]))
+  return <Seccion titulo="ENTREGAS RECHAZADAS"><TablaDatos columnas={columnas} filas={filas} fuente={7.5} /></Seccion>
+}
+
 /** Un PDF del día: todas las empresas, cada una con sus hojas y sus firmas. */
 export function RecepcionDiaPDF({ hojas, codigoClave }: { hojas: M82DatosPDF[]; codigoClave: string }) {
   return <Document>{hojas.map((d) => <PaginasEmpresa key={d.empresa} d={d} codigoClave={codigoClave} />)}</Document>
@@ -202,6 +231,15 @@ function PaginasEmpresa({ d, codigoClave }: { d: M82DatosPDF; codigoClave: strin
   }
   const obs = d.entregas.filter((e) => e.observaciones).map((e) => `${e.hora} · ${e.observaciones}`).join('\n')
   const fecha = fechaPdf(d.fecha)
+  const rechazadas = d.rechazadas ?? []
+  const totalHojas = hojas.length + (rechazadas.length ? 1 : 0)
+
+  const camposDe = (n: number) => [
+    { icono: 'codigo' as const, etiqueta: 'Formato', valor: codigoFmt },
+    { etiqueta: 'Empresa', valor: d.empresa },
+    { icono: 'calendario' as const, etiqueta: 'Fecha', valor: fecha },
+    { etiqueta: 'Hoja', valor: `${n} de ${totalHojas}` },
+  ]
 
   return (
     <>
@@ -217,12 +255,7 @@ function PaginasEmpresa({ d, codigoClave }: { d: M82DatosPDF; codigoClave: strin
             folio={fecha}
             emision={fecha}
             detalleCompacto={`${codigoFmt}  |  ${d.empresa}  |  ${fecha}`}
-            camposDatos={[
-              { icono: 'codigo', etiqueta: 'Formato', valor: codigoFmt },
-              { etiqueta: 'Empresa', valor: d.empresa },
-              { icono: 'calendario', etiqueta: 'Fecha', valor: fecha },
-              { etiqueta: 'Hoja', valor: `${i + 1} de ${hojas.length}` },
-            ]}
+            camposDatos={camposDe(i + 1)}
           >
             {grupo.map((s, j) => (
               <TablaBloque key={j} s={s} items={d.items}
@@ -246,6 +279,20 @@ function PaginasEmpresa({ d, codigoClave }: { d: M82DatosPDF; codigoClave: strin
           </PaginaEstandar>
         )
       })}
+      {rechazadas.length > 0 && (
+        <PaginaEstandar
+          trio={false}
+          titulo="RECEPCIÓN DIARIA DE FRUTA"
+          subtitulo={d.orgNombre}
+          codigoFmt={codigoFmt}
+          folio={fecha}
+          emision={fecha}
+          detalleCompacto={`${codigoFmt}  |  ${d.empresa}  |  ${fecha}`}
+          camposDatos={camposDe(totalHojas)}
+        >
+          <SeccionRechazadas rechazadas={rechazadas} />
+        </PaginaEstandar>
+      )}
     </>
   )
 }
