@@ -102,6 +102,31 @@ export function useM82Catalogo() {
   return { bloques, items, sugerencias, loading }
 }
 
+/** Fruta que ha entregado un productor (historial de entregas aceptadas y sugerencias). El código se normaliza en la base. */
+export interface M82ProductorFruta {
+  codigo_item: string
+  clasificacion: 'ORG' | 'CONV'
+  presentacion: string | null
+  en_catalogo: boolean
+  entregas: number
+  cajas: number
+  ultima_fecha: string | null
+  fuente: 'HISTORIAL' | 'SUGERENCIA' | 'AMBAS'
+}
+
+export async function cargarProductorFrutaM82(codigo: string): Promise<M82ProductorFruta[]> {
+  const { data, error } = await rpc('m82_productor_fruta', { p_codigo: codigo })
+  if (error) throw error
+  return (data ?? []) as M82ProductorFruta[]
+}
+
+/** Códigos de productor activos de la organización, para autocompletar. Un código nuevo se acepta igual: la base lo aprende al guardar la entrega. */
+export async function cargarProductoresM82(orgId: string): Promise<string[]> {
+  const { data, error } = await tbl('m82_productores').select('codigo').eq('org_id', orgId).eq('activo', true).order('codigo')
+  if (error) throw error
+  return (data ?? []).map((x: { codigo: string }) => x.codigo)
+}
+
 export async function cargarEntregasM82(orgId: string, fecha: string): Promise<M82Entrega[]> {
   const { data, error } = await tbl('m82_entregas')
     .select('*, ranchos(nombre), m82_entrega_lineas(*)')

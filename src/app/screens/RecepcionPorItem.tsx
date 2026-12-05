@@ -24,6 +24,7 @@ import { hoyMX } from '@/lib/fecha'
 import { fechaCorta } from '@/lib/formato'
 import {
   useM82Catalogo, useM82Entregas, crearEntregaM82, dictaminarEntregaM82, aceptarConRechazosM82, rechazarEntregaM82, borrarEntregaM82, mensajeErrorM82,
+  cargarProductorFrutaM82, cargarProductoresM82, type M82ProductorFruta,
   cargarHojasM82, firmarHojaM82, autoArmarM82, cargarFirmantesM82, designarFirmanteM82,
   type M82Entrega, type M82Estado, type M82Item, type M82Hoja, type M82RolHoja, type M82AutoGrupo, type M82Firmante,
 } from '@/hooks/useM82Recepcion'
@@ -85,7 +86,7 @@ export function RecepcionPorItem() {
   const esSuperAdmin = profile?.rol === 'super_admin'
   const { terminosSitio } = useModulosContext()
   const { ranchos } = useRanchos()
-  const { bloques, items, sugerencias: sugProductor, loading: loadingCat } = useM82Catalogo()
+  const { bloques, items, loading: loadingCat } = useM82Catalogo()
   const [fecha, setFecha] = useState(hoyMX())
   const { entregas, loading, error, refetch } = useM82Entregas(fecha)
   const esAdmin = profile?.rol === 'admin_org'
@@ -158,13 +159,22 @@ export function RecepcionPorItem() {
       && (!q || i.codigo.startsWith(q) || i.presentacion.toLowerCase().includes(q)))
   }, [items, busqueda, filtroBloque])
 
-  // Historial del productor: chips de sugerencia (solo los ítems del catálogo con la misma clase)
-  const sugeridos = useMemo(() => {
+  // Fruta que ha entregado el productor (RPC: historial + sugerencias). Es solo ayuda para elegir rápido: un código nuevo se acepta normal.
+  const [productores, setProductores] = useState<string[]>([])
+  const [fruta, setFruta] = useState<M82ProductorFruta[]>([])
+  useEffect(() => {
+    if (sheet !== 'nueva' || !orgId) return
+    cargarProductoresM82(orgId).then(setProductores).catch(() => setProductores([]))
+  }, [sheet, orgId])
+  useEffect(() => {
     const cod = productor.trim()
-    if (!cod) return [] as M82Item[]
-    const sug = sugProductor.filter(x => x.codigo_productor === cod)
-    return items.filter(i => sug.some(x => x.codigo_item === i.codigo && x.clasificacion === i.clasificacion))
-  }, [productor, sugProductor, items])
+    if (sheet !== 'nueva' || !cod) { setFruta([]); return }
+    let vivo = true
+    const t = setTimeout(() => {
+      cargarProductorFrutaM82(cod).then(r => { if (vivo) setFruta(r) }).catch(() => { if (vivo) setFruta([]) })
+    }, 300)
+    return () => { vivo = false; clearTimeout(t) }
+  }, [productor, sheet])
 
   function agregarItem(codigo: string) {
     setLineas(ls => ls.some(l => l.codigo === codigo) ? ls : [...ls, { codigo, cajas: '' }])
@@ -571,17 +581,19 @@ export function RecepcionPorItem() {
             </div>
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground font-semibold">Código del productor *</label>
-              <input className={fieldCls} maxLength={60} value={productor} onChange={e => setProductor(e.target.value)} placeholder="Como viene en la papeleta o etiqueta" />
-              {vehiculoListo && sugeridos.length > 0 && (
+              <input className={fieldCls} maxLength={60} list="m82-productores" value={productor} onChange={e => setProductor(e.target.value)} placeholder="Como viene en la papeleta o etiqueta" />
+              <datalist id="m82-productores">{productores.map(c => <option key={c} value={c} />)}</datalist>
+              {vehiculoListo && fruta.length > 0 && (
                 <div className="space-y-1 pt-1">
-                  <p className="text-xs text-muted-foreground">Ha entregado antes (sugerencia; confirma lo que llega hoy):</p>
+                  <p className="text-xs text-muted-foreground">Ha entregado antes (confirma lo que llega hoy):</p>
                   <div className="flex flex-wrap gap-1.5">
-                    {sugeridos.map(i => {
-                      const ya = lineas.some(l => l.codigo === i.codigo)
+                    {fruta.map(f => {
+                      const ya = lineas.some(l => l.codigo === f.codigo_item)
+                      const detalle = f.entregas > 0 ? ` · ${f.entregas} entrega(s), ${f.cajas} cajas` : ''
                       return (
-                        <button key={i.id} type="button" disabled={ya} onClick={() => agregarItem(i.codigo)}
+                        <button key={`${f.codigo_item}-${f.clasificacion}`} type="button" disabled={ya || !f.en_catalogo} onClick={() => agregarItem(f.codigo_item)}
                           className={`h-8 px-2.5 rounded-[0.625rem] border text-xs font-semibold disabled:opacity-40 ${ya ? 'border-primary' : 'border-border-control'}`}>
-                          {ya ? 'Agregado: ' : '+ '}#{i.codigo} {i.presentacion} · {i.clasificacion === 'ORG' ? 'Org' : 'Conv'}
+                          {ya ? 'Agregado: ' : '+ '}#{f.codigo_item} {f.presentacion ?? ''} · {f.clasificacion === 'ORG' ? 'Org' : 'Conv'}{detalle}{f.en_catalogo ? '' : ' · sin catálogo'}
                         </button>
                       )
                     })}
