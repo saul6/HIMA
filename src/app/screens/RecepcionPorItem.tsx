@@ -23,7 +23,8 @@ import { codigoFormato } from '@/lib/codigoFormato'
 import { hoyMX } from '@/lib/fecha'
 import { fechaCorta } from '@/lib/formato'
 import {
-  useM82Catalogo, useM82Entregas, crearEntregaM82, dictaminarEntregaM82, aceptarConRechazosM82, rechazarEntregaM82, borrarEntregaM82, mensajeErrorM82,
+  useM82Catalogo, useM82Entregas, crearEntregaM82, altaRapidaItemM82, completarItemM82, cargarDictamenDiaM82, guardarDictamenDiaM82, borrarDictamenDiaM82, type M82DictamenDia, dictaminarEntregaM82, aceptarConRechazosM82, rechazarEntregaM82, borrarEntregaM82, mensajeErrorM82,
+  cargarProductorFrutaM82, cargarProductoresM82, type M82ProductorFruta,
   cargarHojasM82, firmarHojaM82, autoArmarM82, cargarFirmantesM82, designarFirmanteM82,
   type M82Entrega, type M82Estado, type M82Item, type M82Hoja, type M82RolHoja, type M82AutoGrupo, type M82Firmante,
 } from '@/hooks/useM82Recepcion'
@@ -60,6 +61,38 @@ const ESTADO_UI: Record<M82Estado, { texto: string; tono: TonoEtiqueta }> = {
 
 interface LineaForm { codigo: string; cajas: string }
 
+/** Un ítem dado de alta al capturar: el encargado o el administrador le pone presentación y bloque (capacidad opcional). */
+function FilaCompletar({ item, bloques, onCompletar }: {
+  item: M82Item
+  bloques: { clave: string; titulo: string }[]
+  onCompletar: (item: M82Item, presentacion: string, bloque: string, capacidad: number | null) => Promise<void>
+}) {
+  const [pres, setPres] = useState(/pendiente de completar/i.test(item.presentacion) ? '' : item.presentacion)
+  const [bloque, setBloque] = useState('')
+  const [cap, setCap] = useState('')
+  const [guardando, setGuardando] = useState(false)
+  async function guardar() {
+    if (!pres.trim()) { toast.warning('Escribe la presentación del ítem'); return }
+    if (!bloque) { toast.warning('Elige el bloque del catálogo al que pertenece el ítem'); return }
+    if (cap && Number(cap) < 1) { toast.warning('La capacidad en cajas debe ser mayor que cero'); return }
+    setGuardando(true)
+    try { await onCompletar(item, pres, bloque, cap ? Number(cap) : null) } finally { setGuardando(false) }
+  }
+  return (
+    <div className="rounded-[0.625rem] border border-border p-3 space-y-2">
+      <p className="text-sm font-semibold">{item.codigo} · {item.clasificacion === 'ORG' ? 'Orgánico' : 'Convencional'}</p>
+      <input className={fieldCls} maxLength={150} placeholder="Presentación *" aria-label={`Presentación del ítem ${item.codigo}`} value={pres} onChange={e => setPres(e.target.value)} />
+      <select className={fieldCls} aria-label={`Bloque del ítem ${item.codigo}`} value={bloque} onChange={e => setBloque(e.target.value)}>
+        <option value="">Bloque *</option>
+        {bloques.map(b => <option key={b.clave} value={b.clave}>{b.titulo}</option>)}
+      </select>
+      <input className={fieldCls} inputMode="numeric" pattern="[0-9]*" placeholder="Capacidad en cajas (opcional)" aria-label={`Capacidad en cajas del ítem ${item.codigo}`}
+        value={cap} onChange={e => setCap(e.target.value.replace(/\D/g, ''))} />
+      <Boton type="button" tamano="sm" onClick={guardar} cargando={guardando} className="w-full">Completar ítem</Boton>
+    </div>
+  )
+}
+
 function ToggleSiX({ etiqueta, valor, onChange }: { etiqueta: string; valor: boolean | null; onChange: (v: boolean) => void }) {
   const base = 'flex-1 h-9 rounded-[0.625rem] border text-sm font-semibold'
   return (
@@ -85,12 +118,14 @@ export function RecepcionPorItem() {
   const esSuperAdmin = profile?.rol === 'super_admin'
   const { terminosSitio } = useModulosContext()
   const { ranchos } = useRanchos()
-  const { bloques, items, sugerencias: sugProductor, loading: loadingCat } = useM82Catalogo()
+  const { bloques, items, loading: loadingCat, recargar: recargarCatalogo } = useM82Catalogo()
   const [fecha, setFecha] = useState(hoyMX())
   const { entregas, loading, error, refetch } = useM82Entregas(fecha)
   const esAdmin = profile?.rol === 'admin_org'
   // Una entrega retenida solo la rechaza el encargado o el administrador; el operario no ve «Rechazar» ahí.
   const puedeRechazarRetenida = esSuperAdmin || esAdmin || profile?.rol === 'asesor_tecnico'
+  // Completar ítems dados de alta al capturar: encargado, administrador (y super_admin).
+  const puedeCompletar = puedeRechazarRetenida
   // ── Hojas del día (una por empresa) y sus firmas al final
   const [hojas, setHojas] = useState<M82Hoja[]>([])
   const ranchosDia = useMemo(() => Array.from(new Set(entregas.map(e => e.rancho_id))).sort().join(','), [entregas])
@@ -123,17 +158,68 @@ export function RecepcionPorItem() {
   const codigoFmt = codigoFormato('F-FRUS-PRO-02', codigoClave)
 
   const itemPorCodigo = useMemo(() => new Map(items.map(i => [i.codigo, i])), [items])
+  const pendientes = useMemo(() => items.filter(i => i.pendiente_completar), [items])
+  const bloquesCompletar = useMemo(() => bloques.filter(b => b.clave !== 'PENDIENTE_CATALOGO').map(b => ({ clave: b.clave, titulo: b.titulo })), [bloques])
+  async function completarItem(item: M82Item, presentacion: string, bloque: string, capacidad: number | null) {
+    try {
+      await completarItemM82(item.id, presentacion, bloque, capacidad)
+      toast.success(`Ítem ${item.codigo} completo`)
+      recargarCatalogo()
+    } catch (e) { avisar(e) }
+  }
   const bloquePorId = useMemo(() => new Map(bloques.map(b => [b.id, b])), [bloques])
   const tituloBloque = (i?: M82Item) => (i ? bloquePorId.get(i.bloque_id)?.titulo ?? '' : '')
 
+  // ── Dictamen del día (qué ítems y cuántas cajas se envían hoy): solo encargado y administrador; el operario no lo ve
+  const puedeDictamenDia = puedeCompletar
+  const [ranchoDia, setRanchoDia] = useState('')
+  const [dictDia, setDictDia] = useState<M82DictamenDia | null>(null)
+  const [ddItems, setDdItems] = useState<LineaForm[]>([])
+  const [ddNota, setDdNota] = useState('')
+  const [ddGuardando, setDdGuardando] = useState(false)
+  useEffect(() => { if (!ranchoDia && ranchos.length > 0) setRanchoDia(ranchos[0].id) }, [ranchos, ranchoDia])
+  async function refetchDictDia() {
+    if (!puedeDictamenDia || !ranchoDia) { setDictDia(null); return }
+    try { setDictDia(await cargarDictamenDiaM82(ranchoDia, fecha)) } catch { setDictDia(null) }
+  }
+  useEffect(() => { refetchDictDia() }, [puedeDictamenDia, ranchoDia, fecha]) // eslint-disable-line react-hooks/exhaustive-deps
+  function abrirDictDia() {
+    setDdItems((dictDia?.items ?? []).map(x => ({ codigo: x.codigo, cajas: String(x.cajas) })))
+    setDdNota(dictDia?.nota ?? '')
+    setSheet('dictamenDia')
+  }
+  async function guardarDictDia() {
+    if (!ranchoDia) { toast.error(`Selecciona ${terminosSitio.genero === 'f' ? 'una' : 'un'} ${terminosSitio.singular}`); return }
+    if (ddItems.length === 0) { toast.warning('Captura al menos un ítem con sus cajas'); return }
+    const malas = ddItems.filter(l => !/^\d+$/.test(l.cajas) || Number(l.cajas) < 1)
+    if (malas.length) { toast.warning(`Indica las cajas del ítem ${malas[0].codigo} (entero mayor que cero)`); return }
+    setDdGuardando(true)
+    try {
+      const r = await guardarDictamenDiaM82(ranchoDia, fecha, ddItems.map(l => ({ codigo: l.codigo, cajas: Number(l.cajas) })), ddNota)
+      toast.success(`Dictamen del día guardado: ${r.items} ítem(s), ${r.cajas} cajas`)
+      setSheet(null); await refetchDictDia()
+    } catch (e) { avisar(e) } finally { setDdGuardando(false) }
+  }
+  async function borrarDictDia() {
+    if (!window.confirm('¿Borrar el dictamen del día?')) return
+    setDdGuardando(true)
+    try { await borrarDictamenDiaM82(ranchoDia, fecha); toast.success('Dictamen del día borrado'); setSheet(null); await refetchDictDia() }
+    catch (e) { avisar(e) } finally { setDdGuardando(false) }
+  }
+
   // ── Nueva entrega
-  const [sheet, setSheet] = useState<null | 'nueva' | 'dictamen'>(null)
+  const [sheet, setSheet] = useState<null | 'nueva' | 'dictamen' | 'completar' | 'dictamenDia'>(null)
   const [guardando, setGuardando] = useState(false)
   const [ranchoId, setRanchoId] = useState('')
   const [hora, setHora] = useState(horaAhora())
   const [empresa, setEmpresa] = useState('')
   const [cambiarEmpresa, setCambiarEmpresa] = useState(false)
   const [productor, setProductor] = useState('')
+  // Limpieza del vehículo: primer paso de la entrega; sin los tres no se capturan ítems.
+  const [nBe, setNBe] = useState<boolean | null>(null)
+  const [nLim, setNLim] = useState<boolean | null>(null)
+  const [nLp, setNLp] = useState<boolean | null>(null)
+  const vehiculoListo = nBe !== null && nLim !== null && nLp !== null
   const [lineas, setLineas] = useState<LineaForm[]>([])
   const [busqueda, setBusqueda] = useState('')
   const [filtroBloque, setFiltroBloque] = useState<string>('')
@@ -141,7 +227,7 @@ export function RecepcionPorItem() {
   useEffect(() => { if (ranchos.length === 1) setRanchoId(ranchos[0].id) }, [ranchos])
 
   function abrirNueva() {
-    setHora(horaAhora()); setEmpresa(EMPRESA_DEFECTO); setCambiarEmpresa(false); setProductor(''); setLineas([]); setBusqueda(''); setFiltroBloque('')
+    setHora(horaAhora()); setEmpresa(EMPRESA_DEFECTO); setCambiarEmpresa(false); setAltaChip(null); setAltaClas(''); setAltaPres(''); setProductor(''); setNBe(null); setNLim(null); setNLp(null); setLineas([]); setBusqueda(''); setFiltroBloque('')
     if (ranchos.length === 1) setRanchoId(ranchos[0].id)
     setSheet('nueva')
   }
@@ -153,13 +239,43 @@ export function RecepcionPorItem() {
       && (!q || i.codigo.startsWith(q) || i.presentacion.toLowerCase().includes(q)))
   }, [items, busqueda, filtroBloque])
 
-  // Historial del productor: chips de sugerencia (solo los ítems del catálogo con la misma clase)
-  const sugeridos = useMemo(() => {
+  // Fruta que ha entregado el productor (RPC: historial + sugerencias). Es solo ayuda para elegir rápido: un código nuevo se acepta normal.
+  const [productores, setProductores] = useState<string[]>([])
+  const [fruta, setFruta] = useState<M82ProductorFruta[]>([])
+  useEffect(() => {
+    if (sheet !== 'nueva' || !orgId) return
+    cargarProductoresM82(orgId).then(setProductores).catch(() => setProductores([]))
+  }, [sheet, orgId])
+  useEffect(() => {
     const cod = productor.trim()
-    if (!cod) return [] as M82Item[]
-    const sug = sugProductor.filter(x => x.codigo_productor === cod)
-    return items.filter(i => sug.some(x => x.codigo_item === i.codigo && x.clasificacion === i.clasificacion))
-  }, [productor, sugProductor, items])
+    if (sheet !== 'nueva' || !cod) { setFruta([]); return }
+    let vivo = true
+    const t = setTimeout(() => {
+      cargarProductorFrutaM82(cod).then(r => { if (vivo) setFruta(r) }).catch(() => { if (vivo) setFruta([]) })
+    }, 300)
+    return () => { vivo = false; clearTimeout(t) }
+  }, [productor, sheet])
+
+  // ── Ítem sin catálogo: alta rápida al capturar (paso explícito, para que un error de dedo no se vuelva ítem)
+  const [altaChip, setAltaChip] = useState<string | null>(null)   // código elegido desde la fruta del productor
+  const [altaClas, setAltaClas] = useState<'ORG' | 'CONV' | ''>('')
+  const [altaPres, setAltaPres] = useState('')
+  const [altaCargando, setAltaCargando] = useState(false)
+  const qBusqueda = busqueda.trim()
+  const codigoAlta = altaChip ?? (/^\d{3}$/.test(qBusqueda) && !itemPorCodigo.has(qBusqueda) ? qBusqueda : null)
+  function cancelarAlta() { setAltaChip(null); setAltaClas(''); setAltaPres(''); setBusqueda('') }
+  async function darDeAlta() {
+    if (!codigoAlta) return
+    if (!altaClas) { toast.warning('Indica si el ítem es orgánico (ORG) o convencional (CONV)'); return }
+    setAltaCargando(true)
+    try {
+      const r = await altaRapidaItemM82(codigoAlta, altaClas, altaPres)
+      recargarCatalogo()
+      toast.success(r.creado ? `Ítem ${r.codigo} dado de alta; queda pendiente de completar` : `El ítem ${r.codigo} ya estaba en el catálogo`)
+      setLineas(ls => ls.some(l => l.codigo === r.codigo) ? ls : [...ls, { codigo: r.codigo, cajas: '' }])
+      cancelarAlta()
+    } catch (e) { avisar(e) } finally { setAltaCargando(false) }
+  }
 
   function agregarItem(codigo: string) {
     setLineas(ls => ls.some(l => l.codigo === codigo) ? ls : [...ls, { codigo, cajas: '' }])
@@ -170,6 +286,7 @@ export function RecepcionPorItem() {
     if (!orgId) return
     if (!ranchoId) { toast.error(`Selecciona ${terminosSitio.genero === 'f' ? 'una' : 'un'} ${terminosSitio.singular}`); return }
     if (!empresa.trim()) { toast.error('Indica la empresa dueña de la fruta'); return }
+    if (nBe === null || nLim === null || nLp === null) { toast.warning('Marca BE, L y LP del vehículo antes de capturar la fruta'); return }
     if (!productor.trim()) { toast.error('Indica el código del productor'); return }
     if (!/^\d{2}:\d{2}$/.test(hora)) { toast.error('Indica la hora'); return }
     if (lineas.length === 0) { toast.error('Agrega al menos un ítem'); return }
@@ -178,7 +295,7 @@ export function RecepcionPorItem() {
     setGuardando(true)
     try {
       await crearEntregaM82({
-        orgId, rancho_id: ranchoId, fecha: hoyMX(), hora, empresa: normEmpresa(empresa), codigo_productor: productor,
+        orgId, rancho_id: ranchoId, fecha: hoyMX(), hora, empresa: normEmpresa(empresa), codigo_productor: productor, limp_be: nBe, limp_l: nLim, limp_lp: nLp,
         lineas: lineas.map(l => ({ codigo: l.codigo, cajas: Number(l.cajas) })),
       })
       toast.success('Precaptura guardada')
@@ -320,7 +437,26 @@ export function RecepcionPorItem() {
             {pdfCargando ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" style={{ color: 'var(--primary)' }} />}
             PDF del día
           </button>
+          {puedeCompletar && pendientes.length > 0 && (
+            <button onClick={() => setSheet('completar')}
+              className="h-10 px-3 rounded-[0.625rem] border border-border flex items-center gap-2 text-sm">
+              <TriangleAlert className="w-4 h-4" style={{ color: 'var(--agro-danger-text)' }} />
+              Ítems por completar ({pendientes.length})
+            </button>
+          )}
         </div>
+
+        {puedeDictamenDia && (
+          <div className="order-1 rounded-[0.625rem] border border-border bg-card p-3 flex items-center gap-3">
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold">Dictamen del día</p>
+              <p className="text-xs text-muted-foreground">
+                {dictDia ? `${dictDia.items.length} ítem(s) · ${dictDia.items.reduce((a, x) => a + x.cajas, 0)} cajas por enviar${dictDia.nota ? ` · ${dictDia.nota}` : ''}` : 'Sin capturar para esta fecha'}
+              </p>
+            </div>
+            <Boton type="button" tamano="sm" variante="secundario" onClick={abrirDictDia}>{dictDia ? 'Editar' : 'Capturar'}</Boton>
+          </div>
+        )}
 
         {(totales.length > 0 || totalRechazadas > 0 || totalPorDecidir > 0) && (
           <div className="order-1 rounded-[0.625rem] border border-border bg-card p-3 flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -531,8 +667,19 @@ export function RecepcionPorItem() {
           <button aria-label="Cerrar" type="button" onClick={() => { if (!guardando) setSheet(null) }}><X className="w-5 h-5 text-muted-foreground" /></button>
         </div>
         <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-5" style={{ flex: 1 }}>
+          <section className="space-y-2">
+            <TituloSeccion>1 · Limpieza del vehículo</TituloSeccion>
+            <div className="grid grid-cols-3 gap-2">
+              <ToggleSiX etiqueta="BE · Buen estado" valor={nBe} onChange={setNBe} />
+              <ToggleSiX etiqueta="L · Limpio" valor={nLim} onChange={setNLim} />
+              <ToggleSiX etiqueta="LP · Libre de plagas" valor={nLp} onChange={setNLp} />
+            </div>
+            {nLp === false && <p className="text-xs" style={{ color: 'var(--agro-danger-text)' }}>Con presencia de plaga la carga no se recibe; captura la fruta solo para rechazarla.</p>}
+            {!vehiculoListo && <p className="text-xs text-muted-foreground">Marca BE, L y LP para poder capturar los ítems.</p>}
+          </section>
+
           <section className="space-y-3">
-            <TituloSeccion>Entrega</TituloSeccion>
+            <TituloSeccion>2 · Entrega</TituloSeccion>
             {ranchos.length !== 1 && (
               <div className="space-y-1">
                 <label className="text-xs text-muted-foreground font-semibold">{terminosSitio.singular} *</label>
@@ -554,17 +701,19 @@ export function RecepcionPorItem() {
             </div>
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground font-semibold">Código del productor *</label>
-              <input className={fieldCls} maxLength={60} value={productor} onChange={e => setProductor(e.target.value)} placeholder="Como viene en la papeleta o etiqueta" />
-              {sugeridos.length > 0 && (
+              <input className={fieldCls} maxLength={60} list="m82-productores" value={productor} onChange={e => setProductor(e.target.value)} placeholder="Como viene en la papeleta o etiqueta" />
+              <datalist id="m82-productores">{productores.map(c => <option key={c} value={c} />)}</datalist>
+              {vehiculoListo && fruta.length > 0 && (
                 <div className="space-y-1 pt-1">
-                  <p className="text-xs text-muted-foreground">Ha entregado antes (sugerencia; confirma lo que llega hoy):</p>
+                  <p className="text-xs text-muted-foreground">Ha entregado antes (confirma lo que llega hoy):</p>
                   <div className="flex flex-wrap gap-1.5">
-                    {sugeridos.map(i => {
-                      const ya = lineas.some(l => l.codigo === i.codigo)
+                    {fruta.map(f => {
+                      const ya = lineas.some(l => l.codigo === f.codigo_item)
+                      const detalle = f.entregas > 0 ? ` · ${f.entregas} entrega(s), ${f.cajas} cajas` : ''
                       return (
-                        <button key={i.id} type="button" disabled={ya} onClick={() => agregarItem(i.codigo)}
+                        <button key={`${f.codigo_item}-${f.clasificacion}`} type="button" disabled={ya} onClick={() => { if (f.en_catalogo) agregarItem(f.codigo_item); else { setAltaChip(f.codigo_item); setAltaClas(f.clasificacion); setAltaPres(f.presentacion ?? '') } }}
                           className={`h-8 px-2.5 rounded-[0.625rem] border text-xs font-semibold disabled:opacity-40 ${ya ? 'border-primary' : 'border-border-control'}`}>
-                          {ya ? 'Agregado: ' : '+ '}#{i.codigo} {i.presentacion} · {i.clasificacion === 'ORG' ? 'Org' : 'Conv'}
+                          {ya ? 'Agregado: ' : '+ '}#{f.codigo_item} {f.presentacion ?? ''} · {f.clasificacion === 'ORG' ? 'Org' : 'Conv'}{detalle}{f.en_catalogo ? '' : ' · dar de alta'}
                         </button>
                       )
                     })}
@@ -585,7 +734,8 @@ export function RecepcionPorItem() {
           </section>
 
           <section className="space-y-3">
-            <TituloSeccion>Ítems y cajas</TituloSeccion>
+            <TituloSeccion>3 · Ítems y cajas</TituloSeccion>
+            {!vehiculoListo ? <p className="text-xs text-muted-foreground">Primero marca la limpieza del vehículo.</p> : (<>
             {lineas.length > 0 && (
               <ul className="space-y-2">
                 {lineas.map((l, idx) => {
@@ -609,6 +759,25 @@ export function RecepcionPorItem() {
               <Search className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
               <input className={`${fieldCls} pl-9`} placeholder="Código (ej. 001) o presentación" value={busqueda} onChange={e => setBusqueda(e.target.value)} />
             </div>
+            {codigoAlta && (
+              <div className="rounded-[0.625rem] border border-border p-3 space-y-2" style={{ backgroundColor: 'var(--agro-info-fill)' }}>
+                <p className="text-sm font-semibold" style={{ color: 'var(--agro-info-text)' }}>El ítem {codigoAlta} no está en el catálogo. ¿Dar de alta el ítem {codigoAlta}?</p>
+                <div className="flex gap-2" role="group" aria-label="Clasificación del ítem">
+                  {(['ORG', 'CONV'] as const).map(c => (
+                    <button key={c} type="button" onClick={() => setAltaClas(c)}
+                      className={`flex-1 h-9 rounded-[0.625rem] border text-sm font-semibold ${altaClas === c ? 'bg-primary text-primary-foreground border-primary' : 'border-border-control bg-card'}`}>
+                      {c === 'ORG' ? 'Orgánico (ORG)' : 'Convencional (CONV)'}
+                    </button>
+                  ))}
+                </div>
+                <input className={fieldCls} maxLength={150} placeholder="Presentación (opcional)" value={altaPres} onChange={e => setAltaPres(e.target.value)} />
+                <div className="flex gap-2">
+                  <Boton type="button" tamano="sm" onClick={darDeAlta} cargando={altaCargando} className="flex-1">Dar de alta y agregar</Boton>
+                  <Boton type="button" tamano="sm" variante="secundario" onClick={cancelarAlta} disabled={altaCargando}>Cancelar</Boton>
+                </div>
+                <p className="text-xs text-muted-foreground">Queda pendiente de completar por el encargado o el administrador; mientras tanto se captura normal.</p>
+              </div>
+            )}
             <div className="flex gap-1 flex-wrap">
               <button type="button" onClick={() => setFiltroBloque('')}
                 className={`text-xs px-2 py-1 rounded-full border ${!filtroBloque ? 'bg-primary text-primary-foreground border-primary' : 'border-border'}`}>Todos</button>
@@ -631,6 +800,7 @@ export function RecepcionPorItem() {
               })}
               {sugerencias.length === 0 && <p className="text-xs text-muted-foreground p-2">Sin coincidencias en el catálogo.</p>}
             </div>
+            </>)}
           </section>
 
           <Boton type="button" onClick={guardarNueva} cargando={guardando} className="w-full">Guardar precaptura</Boton>
@@ -728,6 +898,67 @@ export function RecepcionPorItem() {
             </div>
           </div>
         )}
+      </BottomSheet>
+
+      {/* ═══ Dictamen del día (encargado / administrador) ═══ */}
+      <BottomSheet open={sheet === 'dictamenDia'} onClose={() => { if (!ddGuardando) setSheet(null) }} height="85%">
+        <div className="flex items-center justify-between px-4 pt-4 pb-3 border-b border-border">
+          <h2 className="text-base text-foreground font-semibold">Dictamen del día · {fechaCorta(fecha)}</h2>
+          <button aria-label="Cerrar" type="button" onClick={() => { if (!ddGuardando) setSheet(null) }}><X className="w-5 h-5 text-muted-foreground" /></button>
+        </div>
+        <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-4" style={{ flex: 1 }}>
+          <p className="text-xs text-muted-foreground">Qué ítems y cuántas cajas se van a enviar. Guardar de nuevo el mismo día reemplaza la lista completa.</p>
+          {ranchos.length > 1 && (
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground font-semibold">{terminosSitio.singular} *</label>
+              <select className={fieldCls} value={ranchoDia} onChange={e => setRanchoDia(e.target.value)}>
+                {ranchos.map(r => <option key={r.id} value={r.id}>{r.nombre}</option>)}
+              </select>
+            </div>
+          )}
+          {ddItems.length > 0 && (
+            <ul className="space-y-2">
+              {ddItems.map((l, idx) => (
+                <li key={l.codigo} className="flex items-center gap-2 rounded-[0.625rem] border border-border p-2">
+                  <p className="flex-1 min-w-0 text-sm font-semibold truncate">{l.codigo} · {itemPorCodigo.get(l.codigo)?.presentacion}</p>
+                  <input inputMode="numeric" pattern="[0-9]*" placeholder="Cajas" aria-label={`Cajas del ítem ${l.codigo}`}
+                    className="w-20 h-10 rounded-[0.625rem] border border-border-control bg-input-background px-2 text-sm text-right"
+                    value={l.cajas} onChange={e => { const v = e.target.value.replace(/\D/g, ''); setDdItems(ls => ls.map((x, i) => i === idx ? { ...x, cajas: v } : x)) }} />
+                  <button type="button" aria-label="Quitar" onClick={() => setDdItems(ls => ls.filter((_, i) => i !== idx))}><X className="w-4 h-4 text-muted-foreground" /></button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <select className={fieldCls} aria-label="Agregar ítem al dictamen" value=""
+            onChange={e => { const c = e.target.value; if (c) setDdItems(ls => ls.some(l => l.codigo === c) ? ls : [...ls, { codigo: c, cajas: '' }]) }}>
+            <option value="">+ Agregar ítem...</option>
+            {items.filter(i => !ddItems.some(l => l.codigo === i.codigo)).map(i => (
+              <option key={i.id} value={i.codigo}>{i.codigo} · {i.presentacion} · {i.clasificacion === 'ORG' ? 'Org' : 'Conv'}</option>
+            ))}
+          </select>
+          <div className="space-y-1">
+            <label className="text-xs text-muted-foreground font-semibold">Nota (opcional)</label>
+            <textarea className="w-full rounded-[0.625rem] border border-border-control bg-input-background px-3 py-2 text-sm" rows={2} maxLength={1000}
+              value={ddNota} onChange={e => setDdNota(e.target.value)} />
+          </div>
+          <div className="space-y-2">
+            <Boton type="button" onClick={guardarDictDia} cargando={ddGuardando} className="w-full">Guardar dictamen del día</Boton>
+            {dictDia && <Boton type="button" variante="secundario" onClick={borrarDictDia} disabled={ddGuardando} className="w-full">Borrar dictamen del día</Boton>}
+          </div>
+        </div>
+      </BottomSheet>
+
+      {/* ═══ Ítems por completar (encargado / administrador) ═══ */}
+      <BottomSheet open={sheet === 'completar'} onClose={() => setSheet(null)} height="85%">
+        <div className="flex items-center justify-between px-4 pt-4 pb-3 border-b border-border">
+          <h2 className="text-base text-foreground font-semibold">Ítems por completar</h2>
+          <button aria-label="Cerrar" type="button" onClick={() => setSheet(null)}><X className="w-5 h-5 text-muted-foreground" /></button>
+        </div>
+        <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-3" style={{ flex: 1 }}>
+          <p className="text-xs text-muted-foreground">Ítems dados de alta al capturar. Se usan normal mientras tanto; aquí se les pone presentación y bloque.</p>
+          {pendientes.length === 0 && <p className="text-sm text-muted-foreground">No hay ítems pendientes.</p>}
+          {pendientes.map(i => <FilaCompletar key={i.id} item={i} bloques={bloquesCompletar} onCompletar={completarItem} />)}
+        </div>
       </BottomSheet>
 
       <ConsolidadoRangoSheet open={consolidadoOpen} onClose={() => setConsolidadoOpen(false)}

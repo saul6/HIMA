@@ -28,6 +28,8 @@ export interface M82Item {
   presentacion: string
   clasificacion: 'ORG' | 'CONV'
   orden: number
+  /** Dado de alta al capturar: falta presentación y bloque (lo completa el encargado o el administrador). */
+  pendiente_completar?: boolean
 }
 
 export interface M82Linea {
@@ -75,15 +77,17 @@ export function useM82Catalogo() {
   const [items, setItems] = useState<M82Item[]>([])
   const [sugerencias, setSugerencias] = useState<M82Sugerencia[]>([])
   const [loading, setLoading] = useState(true)
+  const [version, setVersion] = useState(0)
+  const recargar = useCallback(() => setVersion(v => v + 1), [])
 
   useEffect(() => {
     if (!orgId) return
     let vivo = true
     ;(async () => {
-      setLoading(true)
+      if (version === 0) setLoading(true)
       const [b, i, s] = await Promise.all([
         tbl('m82_bloques').select('*').eq('org_id', orgId).order('orden'),
-        tbl('m82_items_catalogo').select('id, bloque_id, codigo, presentacion, clasificacion, orden').eq('org_id', orgId).eq('activo', true).order('orden'),
+        tbl('m82_items_catalogo').select('id, bloque_id, codigo, presentacion, clasificacion, orden, pendiente_completar').eq('org_id', orgId).eq('activo', true).order('orden'),
         tbl('m82_sugerencias_productor').select('codigo_productor, codigo_item, clasificacion').eq('org_id', orgId),
       ])
       if (!vivo) return
@@ -97,9 +101,77 @@ export function useM82Catalogo() {
       setLoading(false)
     })()
     return () => { vivo = false }
-  }, [orgId])
+  }, [orgId, version])
 
-  return { bloques, items, sugerencias, loading }
+  return { bloques, items, sugerencias, loading, recargar }
+}
+
+// ── Dictamen del día: qué ítems y cuántas cajas se van a enviar hoy. Uno por instalación y día; solo encargado y administrador
+export interface M82DictamenDia { id: string; rancho_id: string; fecha: string; nota: string | null; items: { codigo: string; clasificacion: 'ORG' | 'CONV'; cajas: number }[] }
+
+export async function cargarDictamenDiaM82(ranchoId: string, fecha: string): Promise<M82DictamenDia | null> {
+  const { data, error } = await tbl('m82_dictamen_dia').select('id, rancho_id, fecha, nota').eq('rancho_id', ranchoId).eq('fecha', fecha).maybeSingle()
+  if (error) throw error
+  if (!data) return null
+  const { data: its, error: e2 } = await tbl('m82_dictamen_dia_items').select('codigo, clasificacion, cajas, orden').eq('dictamen_id', data.id).order('orden')
+  if (e2) throw e2
+  return { ...data, items: (its ?? []).map((x: any) => ({ codigo: x.codigo, clasificacion: x.clasificacion, cajas: Number(x.cajas) })) }
+}
+
+/** Guarda el dictamen del día; guardar de nuevo el mismo día reemplaza la lista completa. `cajas` va como número. */
+export async function guardarDictamenDiaM82(ranchoId: string, fecha: string, items: { codigo: string; cajas: number }[], nota: string): Promise<{ nuevo: boolean; items: number; cajas: number }> {
+  const { data, error } = await rpc('m82_dictamen_dia_guardar', { p_rancho: ranchoId, p_fecha: fecha, p_items: items, p_nota: nota.trim() || null })
+  if (error) throw error
+  return data as { nuevo: boolean; items: number; cajas: number }
+}
+
+export async function borrarDictamenDiaM82(ranchoId: string, fecha: string): Promise<boolean> {
+  const { data, error } = await rpc('m82_dictamen_dia_borrar', { p_rancho: ranchoId, p_fecha: fecha })
+  if (error) throw error
+  return !!data?.borrado
+}
+
+export interface M82AltaRapida { id: string; codigo: string; clasificacion: 'ORG' | 'CONV'; creado: boolean; pendiente_completar: boolean }
+
+/** Da de alta un ítem que no está en el catálogo (queda pendiente de completar). Si ya existe y está activo, lo devuelve tal cual. */
+export async function altaRapidaItemM82(codigo: string, clasificacion: 'ORG' | 'CONV', presentacion?: string): Promise<M82AltaRapida> {
+  const { data, error } = await rpc('m82_item_alta_rapida', { p_codigo: codigo.trim(), p_clasificacion: clasificacion, p_presentacion: presentacion?.trim() || null })
+  if (error) throw error
+  return data as M82AltaRapida
+}
+
+/** Completa un ítem pendiente (presentación y bloque obligatorios; capacidad en cajas opcional). Solo encargado o administrador. */
+export async function completarItemM82(itemId: string, presentacion: string, bloqueClave: string, capacidadCajas?: number | null): Promise<void> {
+  const { error } = await rpc('m82_item_completar', {
+    p_item: itemId, p_presentacion: presentacion.trim(), p_bloque_clave: bloqueClave, p_clasificacion: null,
+    p_capacidad_cajas: capacidadCajas ?? null, p_capacidad_fuente: null,
+  })
+  if (error) throw error
+}
+
+/** Fruta que ha entregado un productor (historial de entregas aceptadas y sugerencias). El código se normaliza en la base. */
+export interface M82ProductorFruta {
+  codigo_item: string
+  clasificacion: 'ORG' | 'CONV'
+  presentacion: string | null
+  en_catalogo: boolean
+  entregas: number
+  cajas: number
+  ultima_fecha: string | null
+  fuente: 'HISTORIAL' | 'SUGERENCIA' | 'AMBAS'
+}
+
+export async function cargarProductorFrutaM82(codigo: string): Promise<M82ProductorFruta[]> {
+  const { data, error } = await rpc('m82_productor_fruta', { p_codigo: codigo })
+  if (error) throw error
+  return (data ?? []) as M82ProductorFruta[]
+}
+
+/** Códigos de productor activos de la organización, para autocompletar. Un código nuevo se acepta igual: la base lo aprende al guardar la entrega. */
+export async function cargarProductoresM82(orgId: string): Promise<string[]> {
+  const { data, error } = await tbl('m82_productores').select('codigo').eq('org_id', orgId).eq('activo', true).order('codigo')
+  if (error) throw error
+  return (data ?? []).map((x: { codigo: string }) => x.codigo)
 }
 
 export async function cargarEntregasM82(orgId: string, fecha: string): Promise<M82Entrega[]> {
@@ -161,10 +233,14 @@ export interface NuevaEntregaM82 {
   hora: string
   empresa: string
   codigo_productor: string
+  /** Limpieza del vehículo (BE, L, LP): primer paso de la entrega, va en el mismo alta. */
+  limp_be: boolean
+  limp_l: boolean
+  limp_lp: boolean
   lineas: { codigo: string; cajas: number }[]
 }
 
-/** Crea la entrega en precaptura y sus líneas. Si las líneas fallan, borra la entrega (sigue en precaptura). */
+/** Crea la entrega en precaptura (con BE, L y LP) y sus líneas. Si las líneas fallan, borra la entrega (sigue en precaptura). */
 export async function crearEntregaM82(n: NuevaEntregaM82): Promise<string> {
   const { data, error } = await tbl('m82_entregas').insert({
     org_id: n.orgId,
@@ -173,6 +249,9 @@ export async function crearEntregaM82(n: NuevaEntregaM82): Promise<string> {
     hora: n.hora,
     empresa: n.empresa.trim(),
     codigo_productor: n.codigo_productor.trim(),
+    limp_be: n.limp_be,
+    limp_l: n.limp_l,
+    limp_lp: n.limp_lp,
   }).select('id').single()
   if (error) throw error
   const id: string = data.id
@@ -250,6 +329,7 @@ export function mensajeErrorM82(e: any): { tipo: 'warning' | 'error'; texto: str
   const tabla: [string, 'warning' | 'error', string][] = [
     ['FECHA_SOLO_HOY', 'warning', 'Solo puedes registrar con la fecha de hoy'],
     ['M82_ITEM_DESCONOCIDO', 'error', 'Ese ítem no está en el catálogo'],
+    ['antes de capturar la fruta', 'warning', 'Verifica la limpieza del vehículo (BE, L y LP) antes de capturar la fruta'],
     ['M82_VEHICULO_SIN_VERIFICAR', 'warning', 'Marca BE, L y LP antes de aceptar'],
     ['M82_PLAGA', 'error', 'Con presencia de plaga la carga no se recibe'],
     ['M82_CAJAS_SIN_CONFIRMAR', 'warning', 'Confirma las cajas físicas de cada ítem'],
@@ -271,6 +351,8 @@ export function mensajeErrorM82(e: any): { tipo: 'warning' | 'error'; texto: str
   ]
   for (const [clave, tipo, texto] of tabla) if (msg.includes(clave)) return { tipo, texto, codigo: clave }
   if (e?.code === '42501' || msg.includes('42501') || msg.includes('FORBIDDEN')) {
+    const srv = /FORBIDDEN:\s*(.*)$/s.exec(msg)?.[1]?.trim()
+    if (srv) return { tipo: 'warning', texto: srv }
     return { tipo: 'warning', texto: 'No tienes permiso para rechazar esta entrega; una entrega retenida solo la rechaza el encargado o el administrador' }
   }
   const m = /((?:M82|M84|M87)_[A-Z_]+|FORBIDDEN|VALOR_INVALIDO):\s*(.*)$/s.exec(msg)
