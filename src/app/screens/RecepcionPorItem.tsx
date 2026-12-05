@@ -134,6 +134,11 @@ export function RecepcionPorItem() {
   const [empresa, setEmpresa] = useState('')
   const [cambiarEmpresa, setCambiarEmpresa] = useState(false)
   const [productor, setProductor] = useState('')
+  // Limpieza del vehículo: primer paso de la entrega; sin los tres no se capturan ítems.
+  const [nBe, setNBe] = useState<boolean | null>(null)
+  const [nLim, setNLim] = useState<boolean | null>(null)
+  const [nLp, setNLp] = useState<boolean | null>(null)
+  const vehiculoListo = nBe !== null && nLim !== null && nLp !== null
   const [lineas, setLineas] = useState<LineaForm[]>([])
   const [busqueda, setBusqueda] = useState('')
   const [filtroBloque, setFiltroBloque] = useState<string>('')
@@ -141,7 +146,7 @@ export function RecepcionPorItem() {
   useEffect(() => { if (ranchos.length === 1) setRanchoId(ranchos[0].id) }, [ranchos])
 
   function abrirNueva() {
-    setHora(horaAhora()); setEmpresa(EMPRESA_DEFECTO); setCambiarEmpresa(false); setProductor(''); setLineas([]); setBusqueda(''); setFiltroBloque('')
+    setHora(horaAhora()); setEmpresa(EMPRESA_DEFECTO); setCambiarEmpresa(false); setProductor(''); setNBe(null); setNLim(null); setNLp(null); setLineas([]); setBusqueda(''); setFiltroBloque('')
     if (ranchos.length === 1) setRanchoId(ranchos[0].id)
     setSheet('nueva')
   }
@@ -170,6 +175,7 @@ export function RecepcionPorItem() {
     if (!orgId) return
     if (!ranchoId) { toast.error(`Selecciona ${terminosSitio.genero === 'f' ? 'una' : 'un'} ${terminosSitio.singular}`); return }
     if (!empresa.trim()) { toast.error('Indica la empresa dueña de la fruta'); return }
+    if (nBe === null || nLim === null || nLp === null) { toast.warning('Marca BE, L y LP del vehículo antes de capturar la fruta'); return }
     if (!productor.trim()) { toast.error('Indica el código del productor'); return }
     if (!/^\d{2}:\d{2}$/.test(hora)) { toast.error('Indica la hora'); return }
     if (lineas.length === 0) { toast.error('Agrega al menos un ítem'); return }
@@ -178,7 +184,7 @@ export function RecepcionPorItem() {
     setGuardando(true)
     try {
       await crearEntregaM82({
-        orgId, rancho_id: ranchoId, fecha: hoyMX(), hora, empresa: normEmpresa(empresa), codigo_productor: productor,
+        orgId, rancho_id: ranchoId, fecha: hoyMX(), hora, empresa: normEmpresa(empresa), codigo_productor: productor, limp_be: nBe, limp_l: nLim, limp_lp: nLp,
         lineas: lineas.map(l => ({ codigo: l.codigo, cajas: Number(l.cajas) })),
       })
       toast.success('Precaptura guardada')
@@ -531,8 +537,19 @@ export function RecepcionPorItem() {
           <button aria-label="Cerrar" type="button" onClick={() => { if (!guardando) setSheet(null) }}><X className="w-5 h-5 text-muted-foreground" /></button>
         </div>
         <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-5" style={{ flex: 1 }}>
+          <section className="space-y-2">
+            <TituloSeccion>1 · Limpieza del vehículo</TituloSeccion>
+            <div className="grid grid-cols-3 gap-2">
+              <ToggleSiX etiqueta="BE · Buen estado" valor={nBe} onChange={setNBe} />
+              <ToggleSiX etiqueta="L · Limpio" valor={nLim} onChange={setNLim} />
+              <ToggleSiX etiqueta="LP · Libre de plagas" valor={nLp} onChange={setNLp} />
+            </div>
+            {nLp === false && <p className="text-xs" style={{ color: 'var(--agro-danger-text)' }}>Con presencia de plaga la carga no se recibe; captura la fruta solo para rechazarla.</p>}
+            {!vehiculoListo && <p className="text-xs text-muted-foreground">Marca BE, L y LP para poder capturar los ítems.</p>}
+          </section>
+
           <section className="space-y-3">
-            <TituloSeccion>Entrega</TituloSeccion>
+            <TituloSeccion>2 · Entrega</TituloSeccion>
             {ranchos.length !== 1 && (
               <div className="space-y-1">
                 <label className="text-xs text-muted-foreground font-semibold">{terminosSitio.singular} *</label>
@@ -555,7 +572,7 @@ export function RecepcionPorItem() {
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground font-semibold">Código del productor *</label>
               <input className={fieldCls} maxLength={60} value={productor} onChange={e => setProductor(e.target.value)} placeholder="Como viene en la papeleta o etiqueta" />
-              {sugeridos.length > 0 && (
+              {vehiculoListo && sugeridos.length > 0 && (
                 <div className="space-y-1 pt-1">
                   <p className="text-xs text-muted-foreground">Ha entregado antes (sugerencia; confirma lo que llega hoy):</p>
                   <div className="flex flex-wrap gap-1.5">
@@ -585,7 +602,8 @@ export function RecepcionPorItem() {
           </section>
 
           <section className="space-y-3">
-            <TituloSeccion>Ítems y cajas</TituloSeccion>
+            <TituloSeccion>3 · Ítems y cajas</TituloSeccion>
+            {!vehiculoListo ? <p className="text-xs text-muted-foreground">Primero marca la limpieza del vehículo.</p> : (<>
             {lineas.length > 0 && (
               <ul className="space-y-2">
                 {lineas.map((l, idx) => {
@@ -631,6 +649,7 @@ export function RecepcionPorItem() {
               })}
               {sugerencias.length === 0 && <p className="text-xs text-muted-foreground p-2">Sin coincidencias en el catálogo.</p>}
             </div>
+            </>)}
           </section>
 
           <Boton type="button" onClick={guardarNueva} cargando={guardando} className="w-full">Guardar precaptura</Boton>

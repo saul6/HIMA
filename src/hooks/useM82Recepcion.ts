@@ -161,10 +161,14 @@ export interface NuevaEntregaM82 {
   hora: string
   empresa: string
   codigo_productor: string
+  /** Limpieza del vehículo (BE, L, LP): primer paso de la entrega, va en el mismo alta. */
+  limp_be: boolean
+  limp_l: boolean
+  limp_lp: boolean
   lineas: { codigo: string; cajas: number }[]
 }
 
-/** Crea la entrega en precaptura y sus líneas. Si las líneas fallan, borra la entrega (sigue en precaptura). */
+/** Crea la entrega en precaptura (con BE, L y LP) y sus líneas. Si las líneas fallan, borra la entrega (sigue en precaptura). */
 export async function crearEntregaM82(n: NuevaEntregaM82): Promise<string> {
   const { data, error } = await tbl('m82_entregas').insert({
     org_id: n.orgId,
@@ -173,6 +177,9 @@ export async function crearEntregaM82(n: NuevaEntregaM82): Promise<string> {
     hora: n.hora,
     empresa: n.empresa.trim(),
     codigo_productor: n.codigo_productor.trim(),
+    limp_be: n.limp_be,
+    limp_l: n.limp_l,
+    limp_lp: n.limp_lp,
   }).select('id').single()
   if (error) throw error
   const id: string = data.id
@@ -250,6 +257,7 @@ export function mensajeErrorM82(e: any): { tipo: 'warning' | 'error'; texto: str
   const tabla: [string, 'warning' | 'error', string][] = [
     ['FECHA_SOLO_HOY', 'warning', 'Solo puedes registrar con la fecha de hoy'],
     ['M82_ITEM_DESCONOCIDO', 'error', 'Ese ítem no está en el catálogo'],
+    ['antes de capturar la fruta', 'warning', 'Verifica la limpieza del vehículo (BE, L y LP) antes de capturar la fruta'],
     ['M82_VEHICULO_SIN_VERIFICAR', 'warning', 'Marca BE, L y LP antes de aceptar'],
     ['M82_PLAGA', 'error', 'Con presencia de plaga la carga no se recibe'],
     ['M82_CAJAS_SIN_CONFIRMAR', 'warning', 'Confirma las cajas físicas de cada ítem'],
