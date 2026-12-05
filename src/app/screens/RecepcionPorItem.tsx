@@ -23,7 +23,7 @@ import { codigoFormato } from '@/lib/codigoFormato'
 import { hoyMX } from '@/lib/fecha'
 import { fechaCorta } from '@/lib/formato'
 import {
-  useM82Catalogo, useM82Entregas, crearEntregaM82, altaRapidaItemM82, completarItemM82, dictaminarEntregaM82, aceptarConRechazosM82, rechazarEntregaM82, borrarEntregaM82, mensajeErrorM82,
+  useM82Catalogo, useM82Entregas, crearEntregaM82, altaRapidaItemM82, completarItemM82, cargarDictamenDiaM82, guardarDictamenDiaM82, borrarDictamenDiaM82, type M82DictamenDia, dictaminarEntregaM82, aceptarConRechazosM82, rechazarEntregaM82, borrarEntregaM82, mensajeErrorM82,
   cargarProductorFrutaM82, cargarProductoresM82, type M82ProductorFruta,
   cargarHojasM82, firmarHojaM82, autoArmarM82, cargarFirmantesM82, designarFirmanteM82,
   type M82Entrega, type M82Estado, type M82Item, type M82Hoja, type M82RolHoja, type M82AutoGrupo, type M82Firmante,
@@ -170,8 +170,45 @@ export function RecepcionPorItem() {
   const bloquePorId = useMemo(() => new Map(bloques.map(b => [b.id, b])), [bloques])
   const tituloBloque = (i?: M82Item) => (i ? bloquePorId.get(i.bloque_id)?.titulo ?? '' : '')
 
+  // ── Dictamen del día (qué ítems y cuántas cajas se envían hoy): solo encargado y administrador; el operario no lo ve
+  const puedeDictamenDia = puedeCompletar
+  const [ranchoDia, setRanchoDia] = useState('')
+  const [dictDia, setDictDia] = useState<M82DictamenDia | null>(null)
+  const [ddItems, setDdItems] = useState<LineaForm[]>([])
+  const [ddNota, setDdNota] = useState('')
+  const [ddGuardando, setDdGuardando] = useState(false)
+  useEffect(() => { if (!ranchoDia && ranchos.length > 0) setRanchoDia(ranchos[0].id) }, [ranchos, ranchoDia])
+  async function refetchDictDia() {
+    if (!puedeDictamenDia || !ranchoDia) { setDictDia(null); return }
+    try { setDictDia(await cargarDictamenDiaM82(ranchoDia, fecha)) } catch { setDictDia(null) }
+  }
+  useEffect(() => { refetchDictDia() }, [puedeDictamenDia, ranchoDia, fecha]) // eslint-disable-line react-hooks/exhaustive-deps
+  function abrirDictDia() {
+    setDdItems((dictDia?.items ?? []).map(x => ({ codigo: x.codigo, cajas: String(x.cajas) })))
+    setDdNota(dictDia?.nota ?? '')
+    setSheet('dictamenDia')
+  }
+  async function guardarDictDia() {
+    if (!ranchoDia) { toast.error(`Selecciona ${terminosSitio.genero === 'f' ? 'una' : 'un'} ${terminosSitio.singular}`); return }
+    if (ddItems.length === 0) { toast.warning('Captura al menos un ítem con sus cajas'); return }
+    const malas = ddItems.filter(l => !/^\d+$/.test(l.cajas) || Number(l.cajas) < 1)
+    if (malas.length) { toast.warning(`Indica las cajas del ítem ${malas[0].codigo} (entero mayor que cero)`); return }
+    setDdGuardando(true)
+    try {
+      const r = await guardarDictamenDiaM82(ranchoDia, fecha, ddItems.map(l => ({ codigo: l.codigo, cajas: Number(l.cajas) })), ddNota)
+      toast.success(`Dictamen del día guardado: ${r.items} ítem(s), ${r.cajas} cajas`)
+      setSheet(null); await refetchDictDia()
+    } catch (e) { avisar(e) } finally { setDdGuardando(false) }
+  }
+  async function borrarDictDia() {
+    if (!window.confirm('¿Borrar el dictamen del día?')) return
+    setDdGuardando(true)
+    try { await borrarDictamenDiaM82(ranchoDia, fecha); toast.success('Dictamen del día borrado'); setSheet(null); await refetchDictDia() }
+    catch (e) { avisar(e) } finally { setDdGuardando(false) }
+  }
+
   // ── Nueva entrega
-  const [sheet, setSheet] = useState<null | 'nueva' | 'dictamen' | 'completar'>(null)
+  const [sheet, setSheet] = useState<null | 'nueva' | 'dictamen' | 'completar' | 'dictamenDia'>(null)
   const [guardando, setGuardando] = useState(false)
   const [ranchoId, setRanchoId] = useState('')
   const [hora, setHora] = useState(horaAhora())
@@ -408,6 +445,18 @@ export function RecepcionPorItem() {
             </button>
           )}
         </div>
+
+        {puedeDictamenDia && (
+          <div className="order-1 rounded-[0.625rem] border border-border bg-card p-3 flex items-center gap-3">
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-semibold">Dictamen del día</p>
+              <p className="text-xs text-muted-foreground">
+                {dictDia ? `${dictDia.items.length} ítem(s) · ${dictDia.items.reduce((a, x) => a + x.cajas, 0)} cajas por enviar${dictDia.nota ? ` · ${dictDia.nota}` : ''}` : 'Sin capturar para esta fecha'}
+              </p>
+            </div>
+            <Boton type="button" tamano="sm" variante="secundario" onClick={abrirDictDia}>{dictDia ? 'Editar' : 'Capturar'}</Boton>
+          </div>
+        )}
 
         {(totales.length > 0 || totalRechazadas > 0 || totalPorDecidir > 0) && (
           <div className="order-1 rounded-[0.625rem] border border-border bg-card p-3 flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -849,6 +898,54 @@ export function RecepcionPorItem() {
             </div>
           </div>
         )}
+      </BottomSheet>
+
+      {/* ═══ Dictamen del día (encargado / administrador) ═══ */}
+      <BottomSheet open={sheet === 'dictamenDia'} onClose={() => { if (!ddGuardando) setSheet(null) }} height="85%">
+        <div className="flex items-center justify-between px-4 pt-4 pb-3 border-b border-border">
+          <h2 className="text-base text-foreground font-semibold">Dictamen del día · {fechaCorta(fecha)}</h2>
+          <button aria-label="Cerrar" type="button" onClick={() => { if (!ddGuardando) setSheet(null) }}><X className="w-5 h-5 text-muted-foreground" /></button>
+        </div>
+        <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-4" style={{ flex: 1 }}>
+          <p className="text-xs text-muted-foreground">Qué ítems y cuántas cajas se van a enviar. Guardar de nuevo el mismo día reemplaza la lista completa.</p>
+          {ranchos.length > 1 && (
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground font-semibold">{terminosSitio.singular} *</label>
+              <select className={fieldCls} value={ranchoDia} onChange={e => setRanchoDia(e.target.value)}>
+                {ranchos.map(r => <option key={r.id} value={r.id}>{r.nombre}</option>)}
+              </select>
+            </div>
+          )}
+          {ddItems.length > 0 && (
+            <ul className="space-y-2">
+              {ddItems.map((l, idx) => (
+                <li key={l.codigo} className="flex items-center gap-2 rounded-[0.625rem] border border-border p-2">
+                  <p className="flex-1 min-w-0 text-sm font-semibold truncate">{l.codigo} · {itemPorCodigo.get(l.codigo)?.presentacion}</p>
+                  <input inputMode="numeric" pattern="[0-9]*" placeholder="Cajas" aria-label={`Cajas del ítem ${l.codigo}`}
+                    className="w-20 h-10 rounded-[0.625rem] border border-border-control bg-input-background px-2 text-sm text-right"
+                    value={l.cajas} onChange={e => { const v = e.target.value.replace(/\D/g, ''); setDdItems(ls => ls.map((x, i) => i === idx ? { ...x, cajas: v } : x)) }} />
+                  <button type="button" aria-label="Quitar" onClick={() => setDdItems(ls => ls.filter((_, i) => i !== idx))}><X className="w-4 h-4 text-muted-foreground" /></button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <select className={fieldCls} aria-label="Agregar ítem al dictamen" value=""
+            onChange={e => { const c = e.target.value; if (c) setDdItems(ls => ls.some(l => l.codigo === c) ? ls : [...ls, { codigo: c, cajas: '' }]) }}>
+            <option value="">+ Agregar ítem...</option>
+            {items.filter(i => !ddItems.some(l => l.codigo === i.codigo)).map(i => (
+              <option key={i.id} value={i.codigo}>{i.codigo} · {i.presentacion} · {i.clasificacion === 'ORG' ? 'Org' : 'Conv'}</option>
+            ))}
+          </select>
+          <div className="space-y-1">
+            <label className="text-xs text-muted-foreground font-semibold">Nota (opcional)</label>
+            <textarea className="w-full rounded-[0.625rem] border border-border-control bg-input-background px-3 py-2 text-sm" rows={2} maxLength={1000}
+              value={ddNota} onChange={e => setDdNota(e.target.value)} />
+          </div>
+          <div className="space-y-2">
+            <Boton type="button" onClick={guardarDictDia} cargando={ddGuardando} className="w-full">Guardar dictamen del día</Boton>
+            {dictDia && <Boton type="button" variante="secundario" onClick={borrarDictDia} disabled={ddGuardando} className="w-full">Borrar dictamen del día</Boton>}
+          </div>
+        </div>
       </BottomSheet>
 
       {/* ═══ Ítems por completar (encargado / administrador) ═══ */}

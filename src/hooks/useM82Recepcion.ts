@@ -106,6 +106,31 @@ export function useM82Catalogo() {
   return { bloques, items, sugerencias, loading, recargar }
 }
 
+// ── Dictamen del día: qué ítems y cuántas cajas se van a enviar hoy. Uno por instalación y día; solo encargado y administrador
+export interface M82DictamenDia { id: string; rancho_id: string; fecha: string; nota: string | null; items: { codigo: string; clasificacion: 'ORG' | 'CONV'; cajas: number }[] }
+
+export async function cargarDictamenDiaM82(ranchoId: string, fecha: string): Promise<M82DictamenDia | null> {
+  const { data, error } = await tbl('m82_dictamen_dia').select('id, rancho_id, fecha, nota').eq('rancho_id', ranchoId).eq('fecha', fecha).maybeSingle()
+  if (error) throw error
+  if (!data) return null
+  const { data: its, error: e2 } = await tbl('m82_dictamen_dia_items').select('codigo, clasificacion, cajas, orden').eq('dictamen_id', data.id).order('orden')
+  if (e2) throw e2
+  return { ...data, items: (its ?? []).map((x: any) => ({ codigo: x.codigo, clasificacion: x.clasificacion, cajas: Number(x.cajas) })) }
+}
+
+/** Guarda el dictamen del día; guardar de nuevo el mismo día reemplaza la lista completa. `cajas` va como número. */
+export async function guardarDictamenDiaM82(ranchoId: string, fecha: string, items: { codigo: string; cajas: number }[], nota: string): Promise<{ nuevo: boolean; items: number; cajas: number }> {
+  const { data, error } = await rpc('m82_dictamen_dia_guardar', { p_rancho: ranchoId, p_fecha: fecha, p_items: items, p_nota: nota.trim() || null })
+  if (error) throw error
+  return data as { nuevo: boolean; items: number; cajas: number }
+}
+
+export async function borrarDictamenDiaM82(ranchoId: string, fecha: string): Promise<boolean> {
+  const { data, error } = await rpc('m82_dictamen_dia_borrar', { p_rancho: ranchoId, p_fecha: fecha })
+  if (error) throw error
+  return !!data?.borrado
+}
+
 export interface M82AltaRapida { id: string; codigo: string; clasificacion: 'ORG' | 'CONV'; creado: boolean; pendiente_completar: boolean }
 
 /** Da de alta un ítem que no está en el catálogo (queda pendiente de completar). Si ya existe y está activo, lo devuelve tal cual. */
