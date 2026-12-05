@@ -23,7 +23,7 @@ import { codigoFormato } from '@/lib/codigoFormato'
 import { hoyMX } from '@/lib/fecha'
 import { fechaCorta } from '@/lib/formato'
 import {
-  useM82Catalogo, useM82Entregas, crearEntregaM82, dictaminarEntregaM82, aceptarConRechazosM82, rechazarEntregaM82, borrarEntregaM82, mensajeErrorM82,
+  useM82Catalogo, useM82Entregas, crearEntregaM82, altaRapidaItemM82, completarItemM82, dictaminarEntregaM82, aceptarConRechazosM82, rechazarEntregaM82, borrarEntregaM82, mensajeErrorM82,
   cargarProductorFrutaM82, cargarProductoresM82, type M82ProductorFruta,
   cargarHojasM82, firmarHojaM82, autoArmarM82, cargarFirmantesM82, designarFirmanteM82,
   type M82Entrega, type M82Estado, type M82Item, type M82Hoja, type M82RolHoja, type M82AutoGrupo, type M82Firmante,
@@ -61,6 +61,38 @@ const ESTADO_UI: Record<M82Estado, { texto: string; tono: TonoEtiqueta }> = {
 
 interface LineaForm { codigo: string; cajas: string }
 
+/** Un ítem dado de alta al capturar: el encargado o el administrador le pone presentación y bloque (capacidad opcional). */
+function FilaCompletar({ item, bloques, onCompletar }: {
+  item: M82Item
+  bloques: { clave: string; titulo: string }[]
+  onCompletar: (item: M82Item, presentacion: string, bloque: string, capacidad: number | null) => Promise<void>
+}) {
+  const [pres, setPres] = useState(/pendiente de completar/i.test(item.presentacion) ? '' : item.presentacion)
+  const [bloque, setBloque] = useState('')
+  const [cap, setCap] = useState('')
+  const [guardando, setGuardando] = useState(false)
+  async function guardar() {
+    if (!pres.trim()) { toast.warning('Escribe la presentación del ítem'); return }
+    if (!bloque) { toast.warning('Elige el bloque del catálogo al que pertenece el ítem'); return }
+    if (cap && Number(cap) < 1) { toast.warning('La capacidad en cajas debe ser mayor que cero'); return }
+    setGuardando(true)
+    try { await onCompletar(item, pres, bloque, cap ? Number(cap) : null) } finally { setGuardando(false) }
+  }
+  return (
+    <div className="rounded-[0.625rem] border border-border p-3 space-y-2">
+      <p className="text-sm font-semibold">{item.codigo} · {item.clasificacion === 'ORG' ? 'Orgánico' : 'Convencional'}</p>
+      <input className={fieldCls} maxLength={150} placeholder="Presentación *" aria-label={`Presentación del ítem ${item.codigo}`} value={pres} onChange={e => setPres(e.target.value)} />
+      <select className={fieldCls} aria-label={`Bloque del ítem ${item.codigo}`} value={bloque} onChange={e => setBloque(e.target.value)}>
+        <option value="">Bloque *</option>
+        {bloques.map(b => <option key={b.clave} value={b.clave}>{b.titulo}</option>)}
+      </select>
+      <input className={fieldCls} inputMode="numeric" pattern="[0-9]*" placeholder="Capacidad en cajas (opcional)" aria-label={`Capacidad en cajas del ítem ${item.codigo}`}
+        value={cap} onChange={e => setCap(e.target.value.replace(/\D/g, ''))} />
+      <Boton type="button" tamano="sm" onClick={guardar} cargando={guardando} className="w-full">Completar ítem</Boton>
+    </div>
+  )
+}
+
 function ToggleSiX({ etiqueta, valor, onChange }: { etiqueta: string; valor: boolean | null; onChange: (v: boolean) => void }) {
   const base = 'flex-1 h-9 rounded-[0.625rem] border text-sm font-semibold'
   return (
@@ -86,12 +118,14 @@ export function RecepcionPorItem() {
   const esSuperAdmin = profile?.rol === 'super_admin'
   const { terminosSitio } = useModulosContext()
   const { ranchos } = useRanchos()
-  const { bloques, items, loading: loadingCat } = useM82Catalogo()
+  const { bloques, items, loading: loadingCat, recargar: recargarCatalogo } = useM82Catalogo()
   const [fecha, setFecha] = useState(hoyMX())
   const { entregas, loading, error, refetch } = useM82Entregas(fecha)
   const esAdmin = profile?.rol === 'admin_org'
   // Una entrega retenida solo la rechaza el encargado o el administrador; el operario no ve «Rechazar» ahí.
   const puedeRechazarRetenida = esSuperAdmin || esAdmin || profile?.rol === 'asesor_tecnico'
+  // Completar ítems dados de alta al capturar: encargado, administrador (y super_admin).
+  const puedeCompletar = puedeRechazarRetenida
   // ── Hojas del día (una por empresa) y sus firmas al final
   const [hojas, setHojas] = useState<M82Hoja[]>([])
   const ranchosDia = useMemo(() => Array.from(new Set(entregas.map(e => e.rancho_id))).sort().join(','), [entregas])
@@ -124,11 +158,20 @@ export function RecepcionPorItem() {
   const codigoFmt = codigoFormato('F-FRUS-PRO-02', codigoClave)
 
   const itemPorCodigo = useMemo(() => new Map(items.map(i => [i.codigo, i])), [items])
+  const pendientes = useMemo(() => items.filter(i => i.pendiente_completar), [items])
+  const bloquesCompletar = useMemo(() => bloques.filter(b => b.clave !== 'PENDIENTE_CATALOGO').map(b => ({ clave: b.clave, titulo: b.titulo })), [bloques])
+  async function completarItem(item: M82Item, presentacion: string, bloque: string, capacidad: number | null) {
+    try {
+      await completarItemM82(item.id, presentacion, bloque, capacidad)
+      toast.success(`Ítem ${item.codigo} completo`)
+      recargarCatalogo()
+    } catch (e) { avisar(e) }
+  }
   const bloquePorId = useMemo(() => new Map(bloques.map(b => [b.id, b])), [bloques])
   const tituloBloque = (i?: M82Item) => (i ? bloquePorId.get(i.bloque_id)?.titulo ?? '' : '')
 
   // ── Nueva entrega
-  const [sheet, setSheet] = useState<null | 'nueva' | 'dictamen'>(null)
+  const [sheet, setSheet] = useState<null | 'nueva' | 'dictamen' | 'completar'>(null)
   const [guardando, setGuardando] = useState(false)
   const [ranchoId, setRanchoId] = useState('')
   const [hora, setHora] = useState(horaAhora())
@@ -147,7 +190,7 @@ export function RecepcionPorItem() {
   useEffect(() => { if (ranchos.length === 1) setRanchoId(ranchos[0].id) }, [ranchos])
 
   function abrirNueva() {
-    setHora(horaAhora()); setEmpresa(EMPRESA_DEFECTO); setCambiarEmpresa(false); setProductor(''); setNBe(null); setNLim(null); setNLp(null); setLineas([]); setBusqueda(''); setFiltroBloque('')
+    setHora(horaAhora()); setEmpresa(EMPRESA_DEFECTO); setCambiarEmpresa(false); setAltaChip(null); setAltaClas(''); setAltaPres(''); setProductor(''); setNBe(null); setNLim(null); setNLp(null); setLineas([]); setBusqueda(''); setFiltroBloque('')
     if (ranchos.length === 1) setRanchoId(ranchos[0].id)
     setSheet('nueva')
   }
@@ -175,6 +218,27 @@ export function RecepcionPorItem() {
     }, 300)
     return () => { vivo = false; clearTimeout(t) }
   }, [productor, sheet])
+
+  // ── Ítem sin catálogo: alta rápida al capturar (paso explícito, para que un error de dedo no se vuelva ítem)
+  const [altaChip, setAltaChip] = useState<string | null>(null)   // código elegido desde la fruta del productor
+  const [altaClas, setAltaClas] = useState<'ORG' | 'CONV' | ''>('')
+  const [altaPres, setAltaPres] = useState('')
+  const [altaCargando, setAltaCargando] = useState(false)
+  const qBusqueda = busqueda.trim()
+  const codigoAlta = altaChip ?? (/^\d{3}$/.test(qBusqueda) && !itemPorCodigo.has(qBusqueda) ? qBusqueda : null)
+  function cancelarAlta() { setAltaChip(null); setAltaClas(''); setAltaPres(''); setBusqueda('') }
+  async function darDeAlta() {
+    if (!codigoAlta) return
+    if (!altaClas) { toast.warning('Indica si el ítem es orgánico (ORG) o convencional (CONV)'); return }
+    setAltaCargando(true)
+    try {
+      const r = await altaRapidaItemM82(codigoAlta, altaClas, altaPres)
+      recargarCatalogo()
+      toast.success(r.creado ? `Ítem ${r.codigo} dado de alta; queda pendiente de completar` : `El ítem ${r.codigo} ya estaba en el catálogo`)
+      setLineas(ls => ls.some(l => l.codigo === r.codigo) ? ls : [...ls, { codigo: r.codigo, cajas: '' }])
+      cancelarAlta()
+    } catch (e) { avisar(e) } finally { setAltaCargando(false) }
+  }
 
   function agregarItem(codigo: string) {
     setLineas(ls => ls.some(l => l.codigo === codigo) ? ls : [...ls, { codigo, cajas: '' }])
@@ -336,6 +400,13 @@ export function RecepcionPorItem() {
             {pdfCargando ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" style={{ color: 'var(--primary)' }} />}
             PDF del día
           </button>
+          {puedeCompletar && pendientes.length > 0 && (
+            <button onClick={() => setSheet('completar')}
+              className="h-10 px-3 rounded-[0.625rem] border border-border flex items-center gap-2 text-sm">
+              <TriangleAlert className="w-4 h-4" style={{ color: 'var(--agro-danger-text)' }} />
+              Ítems por completar ({pendientes.length})
+            </button>
+          )}
         </div>
 
         {(totales.length > 0 || totalRechazadas > 0 || totalPorDecidir > 0) && (
@@ -591,9 +662,9 @@ export function RecepcionPorItem() {
                       const ya = lineas.some(l => l.codigo === f.codigo_item)
                       const detalle = f.entregas > 0 ? ` · ${f.entregas} entrega(s), ${f.cajas} cajas` : ''
                       return (
-                        <button key={`${f.codigo_item}-${f.clasificacion}`} type="button" disabled={ya || !f.en_catalogo} onClick={() => agregarItem(f.codigo_item)}
+                        <button key={`${f.codigo_item}-${f.clasificacion}`} type="button" disabled={ya} onClick={() => { if (f.en_catalogo) agregarItem(f.codigo_item); else { setAltaChip(f.codigo_item); setAltaClas(f.clasificacion); setAltaPres(f.presentacion ?? '') } }}
                           className={`h-8 px-2.5 rounded-[0.625rem] border text-xs font-semibold disabled:opacity-40 ${ya ? 'border-primary' : 'border-border-control'}`}>
-                          {ya ? 'Agregado: ' : '+ '}#{f.codigo_item} {f.presentacion ?? ''} · {f.clasificacion === 'ORG' ? 'Org' : 'Conv'}{detalle}{f.en_catalogo ? '' : ' · sin catálogo'}
+                          {ya ? 'Agregado: ' : '+ '}#{f.codigo_item} {f.presentacion ?? ''} · {f.clasificacion === 'ORG' ? 'Org' : 'Conv'}{detalle}{f.en_catalogo ? '' : ' · dar de alta'}
                         </button>
                       )
                     })}
@@ -639,6 +710,25 @@ export function RecepcionPorItem() {
               <Search className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
               <input className={`${fieldCls} pl-9`} placeholder="Código (ej. 001) o presentación" value={busqueda} onChange={e => setBusqueda(e.target.value)} />
             </div>
+            {codigoAlta && (
+              <div className="rounded-[0.625rem] border border-border p-3 space-y-2" style={{ backgroundColor: 'var(--agro-info-fill)' }}>
+                <p className="text-sm font-semibold" style={{ color: 'var(--agro-info-text)' }}>El ítem {codigoAlta} no está en el catálogo. ¿Dar de alta el ítem {codigoAlta}?</p>
+                <div className="flex gap-2" role="group" aria-label="Clasificación del ítem">
+                  {(['ORG', 'CONV'] as const).map(c => (
+                    <button key={c} type="button" onClick={() => setAltaClas(c)}
+                      className={`flex-1 h-9 rounded-[0.625rem] border text-sm font-semibold ${altaClas === c ? 'bg-primary text-primary-foreground border-primary' : 'border-border-control bg-card'}`}>
+                      {c === 'ORG' ? 'Orgánico (ORG)' : 'Convencional (CONV)'}
+                    </button>
+                  ))}
+                </div>
+                <input className={fieldCls} maxLength={150} placeholder="Presentación (opcional)" value={altaPres} onChange={e => setAltaPres(e.target.value)} />
+                <div className="flex gap-2">
+                  <Boton type="button" tamano="sm" onClick={darDeAlta} cargando={altaCargando} className="flex-1">Dar de alta y agregar</Boton>
+                  <Boton type="button" tamano="sm" variante="secundario" onClick={cancelarAlta} disabled={altaCargando}>Cancelar</Boton>
+                </div>
+                <p className="text-xs text-muted-foreground">Queda pendiente de completar por el encargado o el administrador; mientras tanto se captura normal.</p>
+              </div>
+            )}
             <div className="flex gap-1 flex-wrap">
               <button type="button" onClick={() => setFiltroBloque('')}
                 className={`text-xs px-2 py-1 rounded-full border ${!filtroBloque ? 'bg-primary text-primary-foreground border-primary' : 'border-border'}`}>Todos</button>
@@ -759,6 +849,19 @@ export function RecepcionPorItem() {
             </div>
           </div>
         )}
+      </BottomSheet>
+
+      {/* ═══ Ítems por completar (encargado / administrador) ═══ */}
+      <BottomSheet open={sheet === 'completar'} onClose={() => setSheet(null)} height="85%">
+        <div className="flex items-center justify-between px-4 pt-4 pb-3 border-b border-border">
+          <h2 className="text-base text-foreground font-semibold">Ítems por completar</h2>
+          <button aria-label="Cerrar" type="button" onClick={() => setSheet(null)}><X className="w-5 h-5 text-muted-foreground" /></button>
+        </div>
+        <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-3" style={{ flex: 1 }}>
+          <p className="text-xs text-muted-foreground">Ítems dados de alta al capturar. Se usan normal mientras tanto; aquí se les pone presentación y bloque.</p>
+          {pendientes.length === 0 && <p className="text-sm text-muted-foreground">No hay ítems pendientes.</p>}
+          {pendientes.map(i => <FilaCompletar key={i.id} item={i} bloques={bloquesCompletar} onCompletar={completarItem} />)}
+        </div>
       </BottomSheet>
 
       <ConsolidadoRangoSheet open={consolidadoOpen} onClose={() => setConsolidadoOpen(false)}

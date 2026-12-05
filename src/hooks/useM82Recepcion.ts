@@ -28,6 +28,8 @@ export interface M82Item {
   presentacion: string
   clasificacion: 'ORG' | 'CONV'
   orden: number
+  /** Dado de alta al capturar: falta presentación y bloque (lo completa el encargado o el administrador). */
+  pendiente_completar?: boolean
 }
 
 export interface M82Linea {
@@ -75,15 +77,17 @@ export function useM82Catalogo() {
   const [items, setItems] = useState<M82Item[]>([])
   const [sugerencias, setSugerencias] = useState<M82Sugerencia[]>([])
   const [loading, setLoading] = useState(true)
+  const [version, setVersion] = useState(0)
+  const recargar = useCallback(() => setVersion(v => v + 1), [])
 
   useEffect(() => {
     if (!orgId) return
     let vivo = true
     ;(async () => {
-      setLoading(true)
+      if (version === 0) setLoading(true)
       const [b, i, s] = await Promise.all([
         tbl('m82_bloques').select('*').eq('org_id', orgId).order('orden'),
-        tbl('m82_items_catalogo').select('id, bloque_id, codigo, presentacion, clasificacion, orden').eq('org_id', orgId).eq('activo', true).order('orden'),
+        tbl('m82_items_catalogo').select('id, bloque_id, codigo, presentacion, clasificacion, orden, pendiente_completar').eq('org_id', orgId).eq('activo', true).order('orden'),
         tbl('m82_sugerencias_productor').select('codigo_productor, codigo_item, clasificacion').eq('org_id', orgId),
       ])
       if (!vivo) return
@@ -97,9 +101,27 @@ export function useM82Catalogo() {
       setLoading(false)
     })()
     return () => { vivo = false }
-  }, [orgId])
+  }, [orgId, version])
 
-  return { bloques, items, sugerencias, loading }
+  return { bloques, items, sugerencias, loading, recargar }
+}
+
+export interface M82AltaRapida { id: string; codigo: string; clasificacion: 'ORG' | 'CONV'; creado: boolean; pendiente_completar: boolean }
+
+/** Da de alta un ítem que no está en el catálogo (queda pendiente de completar). Si ya existe y está activo, lo devuelve tal cual. */
+export async function altaRapidaItemM82(codigo: string, clasificacion: 'ORG' | 'CONV', presentacion?: string): Promise<M82AltaRapida> {
+  const { data, error } = await rpc('m82_item_alta_rapida', { p_codigo: codigo.trim(), p_clasificacion: clasificacion, p_presentacion: presentacion?.trim() || null })
+  if (error) throw error
+  return data as M82AltaRapida
+}
+
+/** Completa un ítem pendiente (presentación y bloque obligatorios; capacidad en cajas opcional). Solo encargado o administrador. */
+export async function completarItemM82(itemId: string, presentacion: string, bloqueClave: string, capacidadCajas?: number | null): Promise<void> {
+  const { error } = await rpc('m82_item_completar', {
+    p_item: itemId, p_presentacion: presentacion.trim(), p_bloque_clave: bloqueClave, p_clasificacion: null,
+    p_capacidad_cajas: capacidadCajas ?? null, p_capacidad_fuente: null,
+  })
+  if (error) throw error
 }
 
 /** Fruta que ha entregado un productor (historial de entregas aceptadas y sugerencias). El código se normaliza en la base. */
@@ -304,6 +326,8 @@ export function mensajeErrorM82(e: any): { tipo: 'warning' | 'error'; texto: str
   ]
   for (const [clave, tipo, texto] of tabla) if (msg.includes(clave)) return { tipo, texto, codigo: clave }
   if (e?.code === '42501' || msg.includes('42501') || msg.includes('FORBIDDEN')) {
+    const srv = /FORBIDDEN:\s*(.*)$/s.exec(msg)?.[1]?.trim()
+    if (srv) return { tipo: 'warning', texto: srv }
     return { tipo: 'warning', texto: 'No tienes permiso para rechazar esta entrega; una entrega retenida solo la rechaza el encargado o el administrador' }
   }
   const m = /((?:M82|M84|M87)_[A-Z_]+|FORBIDDEN|VALOR_INVALIDO):\s*(.*)$/s.exec(msg)
