@@ -568,7 +568,7 @@ export function ManifiestoPorTarima() {
                   <label className="text-xs text-muted-foreground font-semibold">Papeleta PRO-07 relacionada (solo si la conoces)</label>
                   <select className={fieldCls} value={papeletaId} onChange={e => setPapeletaId(e.target.value)}>
                     <option value="">Ninguna identificada</option>
-                    {papeletas.map(p => <option key={p.id} value={p.id}>#{p.codigo} · {p.embalaje} · {p.cajas} cajas · {p.estado === 'LIBERADA' ? 'liberada' : p.estado === 'RETENIDA' ? 'RETENIDA' : 'RECHAZADA'} · {fechaCorta(p.fecha)}</option>)}
+                    {papeletas.map(p => <option key={p.id} value={p.id}>#{p.codigo} · {p.embalaje} · {p.cajas} cajas · {p.estado === 'LIBERADA' ? 'liberada' : p.estado === 'RETENIDA' ? (p.validada_en ? 'POR DECIDIR' : 'POR VALIDAR') : 'RECHAZADA'}{p.rechazo ? ' · rechazo de recepción' : ''} · {fechaCorta(p.fecha)}</option>)}
                   </select>
                 </div>
                 <label className="flex items-start gap-2 text-xs">

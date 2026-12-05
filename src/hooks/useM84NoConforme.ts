@@ -27,6 +27,68 @@ export interface M84Papeleta {
   dictamen: string | null
   libera_nombre: string | null
   disposicion: string | null
+  /** Consecutivo por organización; lo asigna la base. */
+  folio: number | null
+  /** Papeleta nacida de un rechazo de recepción (parcial o total); nulo = retención. */
+  rechazo: 'PARCIAL' | 'TOTAL' | null
+  validada_en: string | null
+  validada_por: string | null
+  valida_nombre: string | null
+  valida_nota: string | null
+}
+
+/** Firma de un paso de la papeleta (m84_firmas). `firma_png` ya viene como data:image/png;base64. */
+export interface M84Firma {
+  papeleta_id: string
+  paso: 'VALIDA' | 'DECIDE'
+  nombre_firmante: string
+  rol_usuario: string
+  firma_png: string
+  firma_sha256: string
+  firmado_en: string
+}
+
+/** Estado que ve el usuario: una RETENIDA está «por validar» hasta que el encargado firma, y luego «por decidir». */
+export type EstadoPantallaM84 = 'POR_VALIDAR' | 'POR_DECIDIR' | 'LIBERADA' | 'RECHAZADA'
+export function estadoPantallaM84(p: { estado: string; validada_en?: string | null }): EstadoPantallaM84 {
+  if (p.estado === 'LIBERADA') return 'LIBERADA'
+  if (p.estado === 'RECHAZADA') return 'RECHAZADA'
+  return p.validada_en ? 'POR_DECIDIR' : 'POR_VALIDAR'
+}
+export const TEXTO_ESTADO_M84: Record<EstadoPantallaM84, string> = {
+  POR_VALIDAR: 'Por validar', POR_DECIDIR: 'Por decidir', LIBERADA: 'Liberada', RECHAZADA: 'Rechazada',
+}
+export const ROL_FIRMA_M84: Record<string, string> = { asesor_tecnico: 'Encargado', admin_org: 'Administrador', super_admin: 'Administrador', operario: 'Operario' }
+
+/** `bytea` leído directo de la tabla llega en hexadecimal (\x…): se convierte una sola vez a data:image/png;base64. */
+function pngDeBytea(v: unknown): string {
+  const t = String(v ?? '')
+  if (t.startsWith('data:')) return t
+  const hex = t.replace(/^\\x/, '')
+  if (!hex || hex.length % 2 !== 0 || /[^0-9a-f]/i.test(hex)) return ''
+  let bin = ''
+  for (let i = 0; i < hex.length; i += 2) bin += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16))
+  return `data:image/png;base64,${btoa(bin)}`
+}
+
+/** Firmas (valida y decide) de las papeletas indicadas, por papeleta. Las anteriores al flujo de tres pasos no tienen. */
+export async function cargarFirmasM84(ids: string[]): Promise<Record<string, M84Firma[]>> {
+  const r: Record<string, M84Firma[]> = {}
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await tbl('m84_firmas')
+      .select('papeleta_id, paso, nombre_firmante, rol_usuario, firma_png, firma_sha256, firmado_en')
+      .in('papeleta_id', ids.slice(i, i + 100))
+    if (error) throw error
+    for (const f of data ?? []) (r[f.papeleta_id] ??= []).push({ ...f, firma_png: pngDeBytea(f.firma_png) })
+  }
+  return r
+}
+
+/** ¿La organización tiene encargado activo? (si lo tiene, la retención la valida él y no el administrador). */
+export async function hayEncargadoActivoM84(orgId: string): Promise<boolean> {
+  const { data, error } = await tbl('profiles').select('id').eq('org_id', orgId).eq('rol', 'asesor_tecnico').or('activo.is.null,activo.eq.true').limit(1)
+  if (error) throw error
+  return (data ?? []).length > 0
 }
 
 /** Entregas de M82 en RETENIDA que aún no tienen papeletas. */
@@ -58,6 +120,7 @@ export function useM84Papeletas() {
   const { profile } = useAuthContext()
   const orgId = profile?.org_id ?? null
   const [papeletas, setPapeletas] = useState<M84Papeleta[]>([])
+  const [firmas, setFirmas] = useState<Record<string, M84Firma[]>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -72,8 +135,11 @@ export function useM84Papeletas() {
       ])
       if (abiertas.error) throw abiertas.error
       if (recientes.error) throw recientes.error
-      setPapeletas([...(abiertas.data ?? []), ...(recientes.data ?? [])])
+      const todas: M84Papeleta[] = [...(abiertas.data ?? []), ...(recientes.data ?? [])]
+      setPapeletas(todas)
       setError(null)
+      // Las firmas no detienen la lista: si no cargan, las papeletas se ven sin ellas.
+      try { setFirmas(await cargarFirmasM84(todas.filter(p => p.validada_en).map(p => p.id))) } catch { setFirmas({}) }
     } catch (e: any) {
       setError(e?.message ?? 'Error al cargar')
     } finally {
@@ -82,7 +148,7 @@ export function useM84Papeletas() {
   }, [orgId])
 
   useEffect(() => { refetch() }, [refetch])
-  return { papeletas, loading, error, refetch }
+  return { papeletas, firmas, loading, error, refetch }
 }
 
 export async function cargarOrigenesM84(orgId: string): Promise<{ retenidas: M84EntregaRetenida[]; aceptadas: M84LineaAceptada[] }> {
@@ -128,19 +194,28 @@ export async function retenerPosteriorM84(linea: string, cajas: number, motivo: 
   return data as string
 }
 
+/** El encargado valida la retención con su firma (el administrador solo si la organización no tiene encargado activo). */
+export async function validarM84(papeleta: string, nota?: string | null): Promise<{ folio: number | null; estado: 'RETENIDA'; validada: true; validada_en: string; valida_nombre: string }> {
+  const { data, error } = await rpc('m84_validar', { p_papeleta: papeleta, p_nota: nota?.trim() || null })
+  if (error) throw error
+  return data
+}
+
+/** El administrador decide con su firma. Sin `libera` el servidor usa el nombre del perfil; sin `disposicion` vale la propuesta en recepción. */
 export async function dictaminarM84(p: {
-  papeleta: string; resultado: 'LIBERADA' | 'RECHAZADA'; dictamen: string; libera: string; disposicion?: string | null
-}): Promise<{ estado: string; entrega: string | null }> {
+  papeleta: string; resultado: 'LIBERADA' | 'RECHAZADA'; dictamen: string; libera?: string | null; disposicion?: string | null
+}): Promise<{ estado: string; entrega: string | null; folio: number | null }> {
   const { data, error } = await rpc('m84_dictaminar', {
-    p_papeleta: p.papeleta, p_resultado: p.resultado, p_dictamen: p.dictamen, p_libera: p.libera, p_disposicion: p.disposicion ?? null,
+    p_papeleta: p.papeleta, p_resultado: p.resultado, p_dictamen: p.dictamen, p_libera: p.libera?.trim() || null, p_disposicion: p.disposicion?.trim() || null,
   })
   if (error) throw error
   return data
 }
 
-export function mensajeErrorM84(e: any): { tipo: 'warning' | 'error'; texto: string } {
+/** Traduce el error del servidor: muestra su texto sin el código. `codigo` deja a la pantalla reaccionar (firma, recarga). */
+export function mensajeErrorM84(e: any): { tipo: 'warning' | 'error'; texto: string; codigo: string | null } {
   const msg: string = e?.message ?? String(e ?? '')
-  const m = /(M8[234]_[A-Z_]+|FORBIDDEN|VALOR_INVALIDO):\s*(.*)$/s.exec(msg)
-  if (m) return { tipo: m[1] === 'FORBIDDEN' ? 'error' : 'warning', texto: m[2].trim() }
-  return { tipo: 'error', texto: msg || 'Error al guardar' }
+  const m = /(M8[234]_[A-Z_]+|FIRMA_REQUERIDA|FORBIDDEN|VALOR_INVALIDO):\s*(.*)$/s.exec(msg)
+  if (m) return { tipo: m[1] === 'FORBIDDEN' ? 'error' : 'warning', texto: m[2].trim(), codigo: m[1] }
+  return { tipo: 'error', texto: msg || 'Error al guardar', codigo: null }
 }

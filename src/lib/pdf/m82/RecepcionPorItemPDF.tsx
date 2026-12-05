@@ -21,6 +21,8 @@ export interface M82RechazadaPDF {
   items: { codigo: string; presentacion: string; cajas: number }[]
   motivo: string
   disposicion: string
+  /** Solo en rechazos por decidir: «Por validar» o «Por decidir». */
+  estado?: string
 }
 
 export interface M82DatosPDF {
@@ -32,6 +34,8 @@ export interface M82DatosPDF {
   entregas: M82Entrega[]          // solo ACEPTADAS de esa empresa y fecha
   /** Entregas RECHAZADAS completas de esa empresa y fecha; la sección solo sale si hay. */
   rechazadas?: M82RechazadaPDF[]
+  /** Rechazos de recepción (parciales o totales) que siguen retenidos en Producto No Conforme: aún no son rechazo. */
+  porDecidir?: M82RechazadaPDF[]
   nombres: Record<string, string> // profile_id -> nombre de quien realizó
   /** Firmas de la hoja (al final del día): Realiza, Revisa y Verifica, tres personas distintas. */
   firmas?: { realiza: FirmaParaPdf | null; revisa: FirmaParaPdf | null; verifica: FirmaParaPdf | null }
@@ -188,22 +192,25 @@ function TablaBloque({ s, items, extras }: { s: Segmento; items: M82Item[]; extr
   )
 }
 
-function SeccionRechazadas({ rechazadas }: { rechazadas: M82RechazadaPDF[] }) {
+/** `porDecidir`: rechazos que esperan validación o decisión en Producto No Conforme (la disposición es la propuesta). */
+function SeccionRechazadas({ rechazadas, porDecidir = false }: { rechazadas: M82RechazadaPDF[]; porDecidir?: boolean }) {
   const columnas: ColumnaDato[] = [
     { texto: 'Hora', ancho: 38, align: 'center' },
     { texto: 'Código del productor', ancho: 62 },
     { texto: 'Ítem', ancho: 150 },
-    { texto: 'Cajas rechazadas', ancho: 50, align: 'center' },
-    { texto: 'Motivo', ancho: 200, largo: false },
-    { texto: 'Disposición', ancho: 150, largo: false },
+    { texto: porDecidir ? 'Cajas por decidir' : 'Cajas rechazadas', ancho: 50, align: 'center' },
+    { texto: 'Motivo', ancho: porDecidir ? 170 : 200, largo: false },
+    { texto: porDecidir ? 'Disposición propuesta' : 'Disposición', ancho: porDecidir ? 120 : 150, largo: false },
+    ...(porDecidir ? [{ texto: 'Estado', ancho: 60 } as ColumnaDato] : []),
   ]
   const filas: CeldaDato[][] = rechazadas.flatMap((r) => (r.items.length ? r.items : [{ codigo: '', presentacion: '', cajas: 0 }]).map((it, i) => [
     i === 0 ? r.hora : '', i === 0 ? r.productor : '',
     it.codigo ? `# ${it.codigo}${it.presentacion ? ` · ${it.presentacion}` : ''}` : '',
     it.codigo ? String(it.cajas) : '',
     i === 0 ? r.motivo : '', i === 0 ? r.disposicion : '',
+    ...(porDecidir ? [i === 0 ? (r.estado ?? '') : ''] : []),
   ]))
-  return <Seccion titulo="ENTREGAS RECHAZADAS"><TablaDatos columnas={columnas} filas={filas} fuente={7.5} /></Seccion>
+  return <Seccion titulo={porDecidir ? 'RECHAZOS POR DECIDIR' : 'ENTREGAS RECHAZADAS'}><TablaDatos columnas={columnas} filas={filas} fuente={7.5} /></Seccion>
 }
 
 /** Un PDF del día: todas las empresas, cada una con sus hojas y sus firmas. */
@@ -232,6 +239,7 @@ function PaginasEmpresa({ d, codigoClave }: { d: M82DatosPDF; codigoClave: strin
   const obs = d.entregas.filter((e) => e.observaciones).map((e) => `${e.hora} · ${e.observaciones}`).join('\n')
   const fecha = fechaPdf(d.fecha)
   const rechazadas = d.rechazadas ?? []
+  const porDecidir = d.porDecidir ?? []
   const totalHojas = hojas.length + (rechazadas.length ? 1 : 0)
 
   const camposDe = (n: number) => [
@@ -291,6 +299,20 @@ function PaginasEmpresa({ d, codigoClave }: { d: M82DatosPDF; codigoClave: strin
           camposDatos={camposDe(totalHojas)}
         >
           <SeccionRechazadas rechazadas={rechazadas} />
+        </PaginaEstandar>
+      )}
+      {porDecidir.length > 0 && (
+        <PaginaEstandar
+          trio={false}
+          titulo="RECEPCIÓN DIARIA DE FRUTA"
+          subtitulo={d.orgNombre}
+          codigoFmt={codigoFmt}
+          folio={fecha}
+          emision={fecha}
+          detalleCompacto={`${codigoFmt}  |  ${d.empresa}  |  ${fecha}`}
+          camposDatos={camposDe(totalHojas)}
+        >
+          <SeccionRechazadas rechazadas={porDecidir} porDecidir />
         </PaginaEstandar>
       )}
     </>

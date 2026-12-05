@@ -1,11 +1,14 @@
-// M84 · Producto no conforme (papeleta PRO-07). Retener (al ingreso o fruta ya aceptada) → dictamen de Calidad.
-import { Fragment, useMemo, useState } from 'react'
+// M84 · Producto no conforme (papeleta PRO-07). Tres pasos: el operario retiene (al ingreso o fruta ya aceptada),
+// el encargado valida con su firma y el administrador decide con la suya. Las reglas las valida el servidor.
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router'
 import { X, Loader2, FileDown, ShieldAlert, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { BottomSheet } from '@/app/components/BottomSheet'
 import { ModuloHeader } from '@/app/components/ModuloHeader'
 import { Fab } from '@/app/components/Fab'
 import { Boton } from '@/app/components/ui-mady/Boton'
+import { ConfirmarSheet } from '@/app/components/ui-mady/ConfirmarSheet'
 import { Etiqueta, type TonoEtiqueta } from '@/app/components/ui-mady/Etiqueta'
 import { ListaTarjetas } from '@/app/components/ui-mady/ListaTarjetas'
 import { TarjetaRegistro } from '@/app/components/ui-mady/TarjetaRegistro'
@@ -17,8 +20,9 @@ import { useAuthContext } from '@/context/AuthContext'
 import { codigoFormato } from '@/lib/codigoFormato'
 import { fechaCorta } from '@/lib/formato'
 import {
-  useM84Papeletas, cargarOrigenesM84, retenerIngresoM84, retenerPosteriorM84, dictaminarM84, mensajeErrorM84,
-  type M84Papeleta, type M84EntregaRetenida, type M84LineaAceptada,
+  useM84Papeletas, cargarOrigenesM84, retenerIngresoM84, retenerPosteriorM84, validarM84, dictaminarM84, mensajeErrorM84,
+  hayEncargadoActivoM84, estadoPantallaM84, TEXTO_ESTADO_M84, ROL_FIRMA_M84,
+  type M84Papeleta, type M84EntregaRetenida, type M84LineaAceptada, type EstadoPantallaM84,
 } from '@/hooks/useM84NoConforme'
 import { generarProductoNoConformePDF, generarProductoNoConformeConsolidadoPDF } from '@/lib/pdf/m84/generarProductoNoConformePDF'
 import { BotonExportarConsolidado } from '@/app/components/BotonExportarConsolidado'
@@ -28,16 +32,12 @@ const fieldCls = 'w-full h-10 rounded-[0.625rem] border border-border-control bg
 const areaCls = 'w-full rounded-[0.625rem] border border-border-control bg-input-background px-3 py-2 text-sm'
 const TZ = 'America/Mexico_City'
 const hora = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }) : '')
-function avisar(e: any) {
-  const m = mensajeErrorM84(e)
-  if (m.tipo === 'warning') toast.warning(m.texto, { duration: 7000 }); else toast.error(m.texto, { duration: 7000 })
-}
-// Retenida = neutro; liberada / rechazada = resultado con significado (menta / rojo suave).
-const UI: Record<M84Papeleta['estado'], { texto: string; tono: TonoEtiqueta }> = {
-  RETENIDA: { texto: 'Retenida', tono: 'neutral' },
-  LIBERADA: { texto: 'Liberada', tono: 'menta' },
-  RECHAZADA: { texto: 'Rechazada', tono: 'error' },
-}
+const diaHora = (iso: string | null) => (iso ? `${fechaCorta(new Date(iso).toLocaleDateString('en-CA', { timeZone: TZ }))} ${hora(iso)}` : '')
+// Por validar = neutro; por decidir = pendiente; liberada / rechazada = resultado con significado (menta / rojo suave).
+const TONO: Record<EstadoPantallaM84, TonoEtiqueta> = { POR_VALIDAR: 'neutral', POR_DECIDIR: 'pendiente', LIBERADA: 'menta', RECHAZADA: 'error' }
+const ui = (p: M84Papeleta) => { const e = estadoPantallaM84(p); return { texto: TEXTO_ESTADO_M84[e], tono: TONO[e] } }
+const origenTxt = (p: M84Papeleta) => p.rechazo === 'PARCIAL' ? 'Rechazo parcial de recepción' : p.rechazo === 'TOTAL' ? 'Rechazo total de recepción'
+  : p.origen === 'INGRESO' ? 'Al ingreso' : 'Posterior'
 
 function Chip({ activo, onClick, children }: { activo: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
@@ -52,13 +52,37 @@ export function ProductoNoConforme() {
   const { profile, codigoClave } = useAuthContext()
   const [consolidadoOpen, setConsolidadoOpen] = useState(false)
   const orgId = profile?.org_id ?? null
-  const { papeletas, loading, error, refetch } = useM84Papeletas()
+  const navigate = useNavigate()
+  const { papeletas, firmas, loading, error, refetch } = useM84Papeletas()
+  // Quién puede qué (lo valida el servidor; aquí solo se muestran u ocultan los botones).
+  const esAdmin = profile?.rol === 'admin_org'
+  const esEncargado = profile?.rol === 'asesor_tecnico'
+  const [hayEncargado, setHayEncargado] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (!orgId || !esAdmin) return
+    let vivo = true
+    hayEncargadoActivoM84(orgId).then(v => { if (vivo) setHayEncargado(v) }).catch(() => { if (vivo) setHayEncargado(null) })
+    return () => { vivo = false }
+  }, [orgId, esAdmin])
+  // El administrador solo valida si la organización no tiene encargado activo (si no se pudo consultar, responde el servidor).
+  const puedeValidar = esEncargado || (esAdmin && hayEncargado !== true)
   const codigoFmt = codigoFormato('F-FRUS-PRO-07', codigoClave)
   const abiertas = useMemo(() => papeletas.filter(p => p.estado === 'RETENIDA'), [papeletas])
   const cerradas = useMemo(() => papeletas.filter(p => p.estado !== 'RETENIDA'), [papeletas])
 
   const [sheet, setSheet] = useState<null | 'retener' | 'dictamen'>(null)
   const [guardando, setGuardando] = useState(false)
+
+  function avisar(e: any) {
+    const m = mensajeErrorM84(e)
+    if (m.codigo === 'FIRMA_REQUERIDA') {
+      toast.warning('Primero registra tu firma en tu perfil', { duration: 9000, action: { label: 'Ir a mi perfil', onClick: () => navigate('/perfil') } })
+      return
+    }
+    // Otra persona ya la validó o ya le puso dictamen: la lista está vieja.
+    if (m.codigo === 'M84_VALIDADA' || m.codigo === 'M84_CERRADA') { setSheet(null); setPorValidar(null); void refetch() }
+    if (m.tipo === 'warning') toast.warning(m.texto, { duration: 7000 }); else toast.error(m.texto, { duration: 7000 })
+  }
 
   // ── Retener
   const [tipo, setTipo] = useState<'INGRESO' | 'POSTERIOR'>('INGRESO')
@@ -104,15 +128,30 @@ export function ProductoNoConforme() {
     } catch (e) { avisar(e) } finally { setGuardando(false) }
   }
 
-  // ── Dictamen
+  // ── Validar (encargado, con su firma)
+  const [porValidar, setPorValidar] = useState<M84Papeleta | null>(null)
+  const [nota, setNota] = useState('')
+
+  async function validar() {
+    if (!porValidar || guardando) return
+    setGuardando(true)
+    try {
+      await validarM84(porValidar.id, nota)
+      toast.success('Retención validada; falta que el administrador decida')
+      setPorValidar(null)
+      await refetch()
+    } catch (e) { avisar(e) } finally { setGuardando(false) }
+  }
+
+  // ── Dictamen (administrador, con su firma)
   const [pap, setPap] = useState<M84Papeleta | null>(null)
   const [resultado, setResultado] = useState<'LIBERADA' | 'RECHAZADA' | null>(null)
   const [dictamen, setDictamen] = useState('')
-  const [libera, setLibera] = useState('')
   const [disposicion, setDisposicion] = useState('')
 
   function abrirDictamen(p: M84Papeleta) {
-    setPap(p); setResultado(null); setDictamen(''); setLibera(p.retiene_nombre); setDisposicion('')
+    // Un rechazo de recepción ya trae la disposición propuesta: se muestra escrita.
+    setPap(p); setResultado(null); setDictamen(''); setDisposicion(p.rechazo ? (p.disposicion ?? '') : '')
     setSheet('dictamen')
   }
 
@@ -120,8 +159,8 @@ export function ProductoNoConforme() {
     if (!pap || !resultado) { toast.error('Elige Liberar o Rechazar'); return }
     setGuardando(true)
     try {
-      const r = await dictaminarM84({ papeleta: pap.id, resultado, dictamen, libera, disposicion: resultado === 'RECHAZADA' ? disposicion : null })
-      if (r.entrega === 'ACEPTADA') toast.success('Dictamen guardado; la entrega quedó aceptada en Recepción por ítem')
+      const r = await dictaminarM84({ papeleta: pap.id, resultado, dictamen, disposicion: resultado === 'RECHAZADA' ? disposicion : null })
+      if (r.entrega === 'ACEPTADA') toast.success('Dictamen guardado; la entrega quedó aceptada')
       else if (r.entrega === 'RECHAZADA') toast.success('Dictamen guardado; la entrega quedó rechazada')
       else if (r.entrega === 'PENDIENTE_ACEPTAR') toast.info('Dictamen guardado. Falta marcar BE, L y LP y aceptar la entrega en Recepción por ítem', { duration: 8000 })
       else toast.success('Dictamen guardado')
@@ -144,12 +183,17 @@ export function ProductoNoConforme() {
     </button>
   )
 
-  const Tarjeta = ({ p }: { p: M84Papeleta }) => (
+  const Tarjeta = ({ p }: { p: M84Papeleta }) => {
+    const est = estadoPantallaM84(p)
+    const fs = firmas[p.id] ?? []
+    const laValideYo = !!p.validada_por && p.validada_por === profile?.id
+    return (
     <TarjetaRegistro
       sinFirmas
       meta={[
+        ...(p.folio != null ? [<span className="hidden @min-[972px]/lista:inline">Folio {p.folio}</span>] : []),
         <span className="hidden @min-[972px]/lista:inline">{p.empresa}</span>,
-        <span className="hidden @min-[972px]/lista:inline">{p.origen === 'INGRESO' ? 'Al ingreso' : 'Posterior'}</span>,
+        <span className="hidden @min-[972px]/lista:inline">{origenTxt(p)}</span>,
         <span className="hidden @min-[972px]/lista:inline">{fechaCorta(p.fecha)} {hora(p.retenida_en)}</span>,
       ]}
       titulo={(
@@ -162,30 +206,50 @@ export function ProductoNoConforme() {
       tituloClassName="truncate @min-[972px]/lista:whitespace-normal"
       contenido={(
         <>
-          <p className="text-xs text-muted-foreground truncate @min-[972px]/lista:hidden">{p.empresa} · {p.origen === 'INGRESO' ? 'Al ingreso' : 'Posterior'} · {fechaCorta(p.fecha)} {hora(p.retenida_en)}</p>
+          <p className="text-xs text-muted-foreground truncate @min-[972px]/lista:hidden">{p.folio != null ? `Folio ${p.folio} · ` : ''}{p.empresa} · {origenTxt(p)} · {fechaCorta(p.fecha)} {hora(p.retenida_en)}</p>
           <div className="mt-1.5 hidden flex-wrap items-center gap-2 @min-[972px]/lista:flex">
-            <Etiqueta tono={UI[p.estado].tono}>{UI[p.estado].texto}</Etiqueta>
+            <Etiqueta tono={ui(p).tono}>{ui(p).texto}</Etiqueta>
             <Etiqueta tono="neutral">{p.cajas} cajas</Etiqueta>
           </div>
         </>
       )}
       acciones={(
         <>
-          <Etiqueta tono={UI[p.estado].tono} className="@min-[972px]/lista:hidden">{UI[p.estado].texto}</Etiqueta>
+          <Etiqueta tono={ui(p).tono} className="@min-[972px]/lista:hidden">{ui(p).texto}</Etiqueta>
           {BotonPdf({ p, className: "hidden @min-[972px]/lista:inline-flex" })}
         </>
       )}
     >
       <div className="mt-2 space-y-2">
         <p className="text-xs"><span className="text-muted-foreground">Motivo:</span> {p.motivo}</p>
+        {p.estado === 'RETENIDA' && p.rechazo && p.disposicion && <p className="text-xs"><span className="text-muted-foreground">Disposición propuesta:</span> {p.disposicion}</p>}
+        {p.validada_en && <p className="text-xs"><span className="text-muted-foreground">Validó:</span> {p.valida_nombre} · {diaHora(p.validada_en)}{p.valida_nota ? ` · ${p.valida_nota}` : ''}</p>}
         {p.dictamen && <p className="text-xs"><span className="text-muted-foreground">Dictamen:</span> {p.dictamen}{p.disposicion ? ` · Disposición: ${p.disposicion}` : ''}</p>}
+        {p.estado !== 'RETENIDA' && fs.length > 0 && (
+          <div className="flex flex-wrap gap-3">
+            {(['VALIDA', 'DECIDE'] as const).map(paso => {
+              const f = fs.find(x => x.paso === paso)
+              if (!f) return null
+              return (
+                <div key={paso} className="min-w-0">
+                  {f.firma_png && <img src={f.firma_png} alt={`Firma de ${f.nombre_firmante}`} className="h-12 w-auto rounded border border-border bg-white" />}
+                  <p className="text-xs">{f.nombre_firmante}</p>
+                  <p className="text-xs text-muted-foreground">{paso === 'VALIDA' ? 'Validó' : 'Decidió'} · {ROL_FIRMA_M84[f.rol_usuario] ?? f.rol_usuario} · {diaHora(f.firmado_en)}</p>
+                </div>
+              )
+            })}
+          </div>
+        )}
+        {est === 'POR_DECIDIR' && esAdmin && laValideYo && <p className="text-xs text-muted-foreground">La validaste tú: decide otro administrador</p>}
         <div className="flex gap-2">
-          {p.estado === 'RETENIDA' && <Boton type="button" tamano="sm" className="flex-1" onClick={() => abrirDictamen(p)}>Dictamen de Calidad</Boton>}
+          {est === 'POR_VALIDAR' && puedeValidar && <Boton type="button" tamano="sm" className="flex-1" onClick={() => { setNota(''); setPorValidar(p) }}>Validar</Boton>}
+          {est === 'POR_DECIDIR' && esAdmin && !laValideYo && <Boton type="button" tamano="sm" className="flex-1" onClick={() => abrirDictamen(p)}>Dictamen de Calidad</Boton>}
           {BotonPdf({ p, className: "@min-[972px]/lista:hidden" })}
         </div>
       </div>
     </TarjetaRegistro>
-  )
+    )
+  }
 
   return (
     <div className="flex flex-col min-h-full bg-background pb-safe-nav">
@@ -201,7 +265,7 @@ export function ProductoNoConforme() {
           </div>
         )}
         <section className="space-y-2">
-          <TituloSeccion>Retenidas sin dictamen</TituloSeccion>
+          <TituloSeccion>Por validar y por decidir</TituloSeccion>
           {loading ? <ListaSkeleton rejilla /> : abiertas.length === 0
             ? <EstadoVacio icono={ShieldAlert} titulo="Sin producto retenido" ayuda="Si Calidad retiene fruta, genera la papeleta con el botón +" />
             : <ListaTarjetas>{abiertas.map(p => <Fragment key={p.id}>{Tarjeta({ p })}</Fragment>)}</ListaTarjetas>}
@@ -281,7 +345,7 @@ export function ProductoNoConforme() {
               <label className="text-xs text-muted-foreground font-semibold">Quién retiene en Calidad *</label>
               <input className={fieldCls} maxLength={120} value={retiene} onChange={e => setRetiene(e.target.value)} placeholder="Nombre de la persona de Calidad" />
             </div>
-            <p className="text-xs text-muted-foreground">Hora y fecha se toman al guardar. Identifica y separa físicamente el producto.</p>
+            <p className="text-xs text-muted-foreground">Hora y fecha se toman al guardar. Identifica y separa físicamente el producto. Después la valida el encargado con su firma y decide el administrador.</p>
           </section>
           <Boton type="button" onClick={retener} cargando={guardando} className="w-full">Generar papeleta</Boton>
         </div>
@@ -296,8 +360,9 @@ export function ProductoNoConforme() {
         {pap && (
           <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-5" style={{ flex: 1 }}>
             <div className="text-sm space-y-0.5">
-              <p className="font-semibold">#{pap.codigo} · {pap.embalaje} · {pap.cajas} cajas</p>
-              <p className="text-xs text-muted-foreground">{pap.empresa} · retenida {fechaCorta(pap.fecha)} {hora(pap.retenida_en)} · {pap.motivo}</p>
+              <p className="font-semibold">{pap.folio != null ? `Folio ${pap.folio} · ` : ''}#{pap.codigo} · {pap.embalaje} · {pap.cajas} cajas</p>
+              <p className="text-xs text-muted-foreground">{pap.empresa} · {origenTxt(pap)} · retenida {fechaCorta(pap.fecha)} {hora(pap.retenida_en)} · {pap.motivo}</p>
+              {pap.validada_en && <p className="text-xs text-muted-foreground">Validó: {pap.valida_nombre} · {diaHora(pap.validada_en)}</p>}
             </div>
             <div className="flex gap-2">
               <Chip activo={resultado === 'LIBERADA'} onClick={() => setResultado('LIBERADA')}>Liberar</Chip>
@@ -311,12 +376,16 @@ export function ProductoNoConforme() {
               <div className="space-y-1">
                 <label className="text-xs text-muted-foreground font-semibold">Devolución o disposición que instruyó el cliente *</label>
                 <textarea className={areaCls} rows={2} maxLength={500} value={disposicion} onChange={e => setDisposicion(e.target.value)} />
+                {pap.rechazo && <p className="text-xs text-muted-foreground">Es la que se propuso en recepción; cámbiala si el cliente instruyó otra.</p>}
               </div>
             )}
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground font-semibold">Quién dictamina en Calidad *</label>
-              <input className={fieldCls} maxLength={120} value={libera} onChange={e => setLibera(e.target.value)} />
-            </div>
+            {resultado === 'LIBERADA' && pap.rechazo === 'PARCIAL' && (
+              <div className="flex items-start gap-2 rounded-xl border border-border p-3">
+                <TriangleAlert className="w-4 h-4 flex-shrink-0 mt-0.5 text-muted-foreground" />
+                <p className="text-xs">Al liberar, las {pap.cajas} cajas vuelven al ítem</p>
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground">El dictamen se guarda con tu nombre y tu firma registrada.</p>
             {pap.origen === 'INGRESO' && (
               <p className="text-xs text-muted-foreground">Al dictaminar todos los ítems de la entrega, Recepción por ítem se actualiza sola: liberada entra con sus cajas; rechazada queda en 0.</p>
             )}
@@ -325,8 +394,23 @@ export function ProductoNoConforme() {
         )}
       </BottomSheet>
 
+      {/* ═══ Validar ═══ */}
+      <ConfirmarSheet
+        abierto={!!porValidar}
+        titulo="Validar retención"
+        descripcion={porValidar ? `${porValidar.folio != null ? `Folio ${porValidar.folio} · ` : ''}#${porValidar.codigo} · ${porValidar.embalaje} · ${porValidar.cajas} cajas. Se guarda con tu firma registrada; después decide el administrador.` : undefined}
+        textoConfirmar={guardando ? 'Validando…' : 'Validar con mi firma'}
+        onConfirmar={validar}
+        onCancelar={() => { if (!guardando) setPorValidar(null) }}
+      >
+        <div className="space-y-1">
+          <label className="text-xs text-muted-foreground font-semibold">Nota (opcional)</label>
+          <textarea className={areaCls} rows={2} maxLength={500} value={nota} onChange={e => setNota(e.target.value)} />
+        </div>
+      </ConfirmarSheet>
+
       <ConsolidadoRangoSheet open={consolidadoOpen} onClose={() => setConsolidadoOpen(false)}
-        ayuda="Todas las papeletas del periodo (retenidas, liberadas y rechazadas), una hoja por papeleta." vacio="No hay papeletas en ese periodo"
+        ayuda="Todas las papeletas del periodo (por validar, por decidir, liberadas y rechazadas), una hoja por papeleta." vacio="No hay papeletas en ese periodo"
         onGenerar={(desde, hasta) => generarProductoNoConformeConsolidadoPDF(profile?.org_id ?? '', desde, hasta, codigoClave)} />
     </div>
   )
