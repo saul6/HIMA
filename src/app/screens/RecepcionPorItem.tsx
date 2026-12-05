@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { X, Loader2, FileDown, PackageOpen, TriangleAlert, Trash2, Search, Boxes, PenLine, Check } from 'lucide-react'
 import { toast } from 'sonner'
+import { useNavigate } from 'react-router'
 import { HoraInput24 } from '@/app/components/HoraInput24'
 import { BottomSheet } from '@/app/components/BottomSheet'
 import { ModuloHeader } from '@/app/components/ModuloHeader'
@@ -38,8 +39,12 @@ const normEmpresa = (v: string) => v.trim().replace(/\s+/g, ' ').toUpperCase()
 function horaAhora(): string {
   return new Date().toLocaleTimeString('en-GB', { timeZone: 'America/Mexico_City', hour: '2-digit', minute: '2-digit', hour12: false })
 }
-function avisar(e: any) {
+function avisarM82(e: any, irAPerfil: () => void) {
   const m = mensajeErrorM82(e)
+  if (m.codigo === 'FIRMA_REQUERIDA') {
+    toast.warning(m.texto, { duration: 9000, action: { label: 'Ir a mi perfil', onClick: irAPerfil } })
+    return
+  }
   if (m.tipo === 'warning') toast.warning(m.texto, { duration: 7000 }); else toast.error(m.texto, { duration: 7000 })
 }
 
@@ -73,6 +78,8 @@ function ToggleSiX({ etiqueta, valor, onChange }: { etiqueta: string; valor: boo
 
 export function RecepcionPorItem() {
   const { profile, codigoClave } = useAuthContext()
+  const navigate = useNavigate()
+  const avisar = (e: any) => avisarM82(e, () => navigate('/perfil'))
   const [consolidadoOpen, setConsolidadoOpen] = useState(false)
   const orgId = profile?.org_id ?? null
   const esSuperAdmin = profile?.rol === 'super_admin'
@@ -228,7 +235,7 @@ export function RecepcionPorItem() {
       if (estado === 'ACEPTADA' && rechIds.length > 0) {
         const r = await aceptarConRechazosM82(sel, { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs },
           rechIds.map(id => ({ linea_id: id, cajas: cajasRech[id], motivo: rech[id].motivo.trim(), disposicion: rech[id].disposicion.trim() })))
-        toast.success(`Entrega aceptada: ${r?.cajas_aceptadas ?? '—'} cajas aceptadas y ${r?.cajas_rechazadas ?? '—'} rechazadas, con su papeleta de no conforme`)
+        toast.success(`Entrega aceptada: ${r?.cajas_rechazadas ?? '—'} caja(s) rechazadas quedan retenidas; falta validar y decidir en Producto No Conforme`, { duration: 9000 })
         setSheet(null)
         try { const g = await autoArmarM82(sel.id); if (g.length) setArmado({ productor: sel.codigo_productor, empresa: sel.empresa, grupos: g }) } catch { /* el armado se puede hacer después */ }
         await refetch()
@@ -236,9 +243,14 @@ export function RecepcionPorItem() {
       }
       const dictamen = { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs }
       let previas = 0
-      if (estado === 'RECHAZADA') previas = Number((await rechazarEntregaM82(sel, dictamen, obs, dispTotal))?.papeletas_previas ?? 0)
+      let rechazo: Awaited<ReturnType<typeof rechazarEntregaM82>> | null = null
+      if (estado === 'RECHAZADA') { rechazo = await rechazarEntregaM82(sel, dictamen, obs, dispTotal); previas = Number(rechazo?.papeletas_previas ?? 0) }
       else await dictaminarEntregaM82(sel, dictamen)
-      toast.success(estado === 'ACEPTADA' ? 'Entrega aceptada' : estado === 'RETENIDA' ? 'Entrega retenida'
+      // El rechazo total no cierra la entrega: queda retenida hasta que el encargado valide y el administrador decida.
+      if (rechazo?.estado === 'RETENIDA') {
+        const n = Number(rechazo.por_validar ?? 0)
+        toast.success(n > 0 ? `Entrega retenida: falta validar ${n} papeleta(s) y que el administrador decida` : 'Entrega retenida: falta que el administrador decida', { duration: 9000 })
+      } else toast.success(estado === 'ACEPTADA' ? 'Entrega aceptada' : estado === 'RETENIDA' ? 'Entrega retenida'
         : previas > 0 ? `Entrega rechazada. ${previas} ${previas === 1 ? 'papeleta que ya estaba retenida quedó rechazada' : 'papeletas que ya estaban retenidas quedaron rechazadas'} en Producto No Conforme.` : 'Entrega rechazada')
       setSheet(null)
       if (estado === 'ACEPTADA') {
@@ -275,6 +287,7 @@ export function RecepcionPorItem() {
     return bloques.map(b => ({ titulo: b.titulo, total: m.get(b.clave) ?? 0 })).filter(x => x.total > 0)
   }, [entregas, bloques])
   const totalRechazadas = useMemo(() => entregas.reduce((a, e) => a + e.lineas.reduce((b, l) => b + l.cajas_rechazadas, 0), 0), [entregas])
+  const totalPorDecidir = useMemo(() => entregas.reduce((a, e) => a + e.lineas.reduce((b, l) => b + l.cajas_por_decidir, 0), 0), [entregas])
 
   return (
     <div className="flex flex-col min-h-full bg-background pb-safe-nav">
@@ -309,13 +322,14 @@ export function RecepcionPorItem() {
           </button>
         </div>
 
-        {(totales.length > 0 || totalRechazadas > 0) && (
+        {(totales.length > 0 || totalRechazadas > 0 || totalPorDecidir > 0) && (
           <div className="order-1 rounded-[0.625rem] border border-border bg-card p-3 flex flex-wrap items-center gap-x-4 gap-y-1">
             <span className="hidden text-xs text-muted-foreground min-[1224px]:inline">Recibido hoy</span>
             {totales.map(t => (
               <span key={t.titulo} className="text-xs"><span className="text-muted-foreground">{t.titulo}:</span> <b>{t.total}</b> cajas aceptadas</span>
             ))}
             {totalRechazadas > 0 && <span className="text-xs"><span className="text-muted-foreground">Rechazadas:</span> <b style={{ color: 'var(--agro-danger-text)' }}>{totalRechazadas}</b> cajas</span>}
+            {totalPorDecidir > 0 && <span className="text-xs"><span className="text-muted-foreground">Rechazo por decidir:</span> <b>{totalPorDecidir}</b> cajas</span>}
             <span className="hidden text-xs text-muted-foreground min-[1224px]:inline">{entregas.length} entrega{entregas.length !== 1 ? 's' : ''}</span>
           </div>
         )}
@@ -343,6 +357,7 @@ export function RecepcionPorItem() {
               const ui = ESTADO_UI[e.estado]
               const total = e.lineas.reduce((a, l) => a + (e.estado === 'ACEPTADA' ? (l.cajas_confirmadas ?? 0) : l.cajas_declaradas), 0)
               const rechazadas = e.lineas.reduce((a, l) => a + l.cajas_rechazadas, 0)
+              const porDecidir = e.lineas.reduce((a, l) => a + l.cajas_por_decidir, 0)
               return (
                 <TarjetaRegistro
                   key={e.id}
@@ -362,6 +377,7 @@ export function RecepcionPorItem() {
                         <Etiqueta tono={ui.tono}>{ui.texto}</Etiqueta>
                         <Etiqueta tono="neutral">{total} cajas{e.estado === 'ACEPTADA' ? ' aceptadas' : ''}</Etiqueta>
                         {rechazadas > 0 && <Etiqueta tono="error">{rechazadas} rechazadas</Etiqueta>}
+                        {porDecidir > 0 && <Etiqueta tono="pendiente">{porDecidir} rechazo por decidir</Etiqueta>}
                         {e.pase_anden && <Etiqueta tono="neutral">Pase de andén</Etiqueta>}
                       </div>
                     </>
@@ -375,13 +391,13 @@ export function RecepcionPorItem() {
                         return (
                           <li key={l.id} className="text-xs flex justify-between gap-2">
                             <span className="truncate"><b>{l.codigo}</b> · {it?.presentacion ?? ''} <span className="text-muted-foreground">· {tituloBloque(it)} · {l.clasificacion === 'ORG' ? 'Org' : 'Conv'}</span></span>
-                            <span className="flex-shrink-0 font-semibold">{l.cajas_confirmadas ?? l.cajas_declaradas}{l.cajas_confirmadas != null && l.cajas_confirmadas !== l.cajas_declaradas ? ` (decl. ${l.cajas_declaradas})` : ''}{l.cajas_rechazadas > 0 && <span className="font-normal" style={{ color: 'var(--agro-danger-text)' }}> · rech. {l.cajas_rechazadas}</span>}</span>
+                            <span className="flex-shrink-0 font-semibold">{l.cajas_confirmadas ?? l.cajas_declaradas}{l.cajas_confirmadas != null && l.cajas_confirmadas !== l.cajas_declaradas ? ` (decl. ${l.cajas_declaradas})` : ''}{l.cajas_rechazadas > 0 && <span className="font-normal" style={{ color: 'var(--agro-danger-text)' }}> · rech. {l.cajas_rechazadas}</span>}{l.cajas_por_decidir > 0 && <span className="font-normal text-muted-foreground"> · por decidir {l.cajas_por_decidir}</span>}</span>
                           </li>
                         )
                       })}
                     </ul>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-muted-foreground">{total} cajas{e.estado === 'ACEPTADA' ? ' aceptadas' : ''}{rechazadas > 0 ? ` · ${rechazadas} rechazadas` : ''}{e.pase_anden ? ' · Pase de andén' : ''}</span>
+                      <span className="text-xs text-muted-foreground">{total} cajas{e.estado === 'ACEPTADA' ? ' aceptadas' : ''}{rechazadas > 0 ? ` · ${rechazadas} rechazadas` : ''}{porDecidir > 0 ? ` · ${porDecidir} rechazo por decidir` : ''}{e.pase_anden ? ' · Pase de andén' : ''}</span>
                       <div className="flex gap-2">
                         {e.estado === 'PRECAPTURA' && (
                           <button onClick={() => borrar(e)} aria-label="Borrar precaptura" className="p-2 rounded-lg border border-border">
@@ -700,7 +716,7 @@ export function RecepcionPorItem() {
               <Boton type="button" onClick={() => dictaminar('ACEPTADA')} cargando={guardando} className="w-full" disabled={lp === false}>
                 {Object.keys(rech).length ? `Aceptar entrega y rechazar ${Object.keys(rech).length} ítem(s)` : 'Aceptar entrega'}
               </Boton>
-              {Object.keys(rech).length > 0 && <p className="text-xs text-muted-foreground">Solo las cajas rechazadas generan papeleta en Producto No Conforme; el resto del ítem queda aceptado.</p>}
+              {Object.keys(rech).length > 0 && <p className="text-xs text-muted-foreground">Solo las cajas rechazadas generan papeleta en Producto No Conforme, donde el encargado valida y el administrador decide; el resto del ítem queda aceptado.</p>}
               <div className="flex gap-2">
                 {sel.estado === 'PRECAPTURA' && (
                   <Boton type="button" variante="secundario" onClick={() => dictaminar('RETENIDA')} disabled={guardando || Object.keys(rech).length > 0} className="flex-1">Retener</Boton>

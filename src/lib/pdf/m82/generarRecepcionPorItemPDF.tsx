@@ -23,7 +23,7 @@ function descargar(blob: Blob, filename: string) {
   URL.revokeObjectURL(url)
 }
 
-/** PDF del día como Blob (null si no hay entregas aceptadas ni rechazadas): un juego de hojas por empresa, cada una con sus tres firmas. */
+/** PDF del día como Blob (null si no hay entregas aceptadas, rechazadas ni rechazos por decidir): un juego de hojas por empresa, cada una con sus tres firmas. */
 export async function blobRecepcionPorItem(orgId: string, fecha: string, codigoClave: string): Promise<Blob | null> {
   const [entregas, b, i, o] = await Promise.all([
     cargarEntregasM82(orgId, fecha),
@@ -33,15 +33,38 @@ export async function blobRecepcionPorItem(orgId: string, fecha: string, codigoC
   ])
   const aceptadas = entregas.filter((e) => e.estado === 'ACEPTADA')
   const rechazadasTot = entregas.filter((e) => e.estado === 'RECHAZADA')
-  if (aceptadas.length === 0 && rechazadasTot.length === 0) return null
+  // Rechazos de recepción (parciales o totales) que siguen retenidos en M84: no son rechazo hasta la decisión.
+  const conPorDecidir = entregas.filter((e) => e.estado !== 'RECHAZADA' && e.lineas.some((l) => l.cajas_por_decidir > 0))
+  if (aceptadas.length === 0 && rechazadasTot.length === 0 && conPorDecidir.length === 0) return null
   // Motivo y disposición de cada ítem rechazado viven en su papeleta de ingreso RECHAZADA (M84).
   const papPorLinea = new Map<string, { motivo: string; disposicion: string }>()
   if (rechazadasTot.length) {
     const { data } = await tbl('m84_papeletas').select('linea_id, motivo, disposicion').in('entrega_id', rechazadasTot.map((e) => e.id)).eq('origen', 'INGRESO').eq('estado', 'RECHAZADA')
     for (const p of data ?? []) papPorLinea.set(p.linea_id, { motivo: p.motivo ?? '', disposicion: p.disposicion ?? '' })
   }
+  const pendPorLinea = new Map<string, { motivo: string; disposicion: string; validada: boolean }[]>()
+  if (conPorDecidir.length) {
+    const { data } = await tbl('m84_papeletas').select('linea_id, motivo, disposicion, validada_en').in('entrega_id', conPorDecidir.map((e) => e.id))
+      .eq('origen', 'INGRESO').eq('estado', 'RETENIDA').not('rechazo', 'is', null)
+    for (const p of data ?? []) {
+      if (!pendPorLinea.has(p.linea_id)) pendPorLinea.set(p.linea_id, [])
+      pendPorLinea.get(p.linea_id)!.push({ motivo: p.motivo ?? '', disposicion: p.disposicion ?? '', validada: !!p.validada_en })
+    }
+  }
   const presentacion = new Map(((i.data ?? []) as M82Item[]).map((x) => [x.codigo, x.presentacion]))
   const unico = (xs: string[]) => Array.from(new Set(xs.filter(Boolean))).join(' / ')
+  const aPorDecidir = (e: (typeof entregas)[number]): M82RechazadaPDF => {
+    const ls = e.lineas.filter((l) => l.cajas_por_decidir > 0)
+    const peps = ls.flatMap((l) => pendPorLinea.get(l.id) ?? [])
+    return {
+      hora: e.hora,
+      productor: e.codigo_productor,
+      items: ls.map((l) => ({ codigo: l.codigo, presentacion: presentacion.get(l.codigo) ?? '', cajas: l.cajas_por_decidir })),
+      motivo: unico(peps.map((x) => x.motivo)),
+      disposicion: unico(peps.map((x) => x.disposicion)),
+      estado: peps.length > 0 && peps.every((x) => x.validada) ? 'Por decidir' : 'Por validar',
+    }
+  }
   const aRechazada = (e: (typeof entregas)[number]): M82RechazadaPDF => {
     const peps = e.lineas.map((l) => papPorLinea.get(l.id)).filter(Boolean) as { motivo: string; disposicion: string }[]
     return {
@@ -58,7 +81,7 @@ export async function blobRecepcionPorItem(orgId: string, fecha: string, codigoC
     const { data } = await tbl('profiles').select('id, nombre_completo').in('id', ids)
     for (const p of data ?? []) nombres[p.id] = p.nombre_completo ?? ''
   }
-  const empresas = Array.from(new Set([...aceptadas, ...rechazadasTot].map((e) => e.empresa))).sort()
+  const empresas = Array.from(new Set([...aceptadas, ...rechazadasTot, ...conPorDecidir].map((e) => e.empresa))).sort()
   const hojasFirma = aceptadas.length ? await cargarHojasM82(Array.from(new Set(aceptadas.map((e) => e.rancho_id))), fecha) : []
   const hojas: M82DatosPDF[] = empresas.map((empresa) => {
     const fs = hojasFirma.filter((h) => h.empresa === empresa).flatMap((h) => h.firmas)
@@ -70,6 +93,7 @@ export async function blobRecepcionPorItem(orgId: string, fecha: string, codigoC
       items: (i.data ?? []) as M82Item[],
       entregas: aceptadas.filter((e) => e.empresa === empresa),
       rechazadas: rechazadasTot.filter((e) => e.empresa === empresa).map(aRechazada),
+      porDecidir: conPorDecidir.filter((e) => e.empresa === empresa).map(aPorDecidir),
       nombres,
       firmas: { realiza: aPdf(fs.find((f) => f.rol === 'REALIZA')), revisa: aPdf(fs.find((f) => f.rol === 'REVISA')), verifica: aPdf(fs.find((f) => f.rol === 'VERIFICA')) },
     }
@@ -87,7 +111,7 @@ export async function generarRecepcionPorItemPDF(orgId: string, fecha: string, c
 
 /** Consolidado por rango: un solo PDF con cada día que tuvo entregas aceptadas o rechazadas. Devuelve los días incluidos. */
 export async function generarRecepcionPorItemConsolidadoPDF(orgId: string, desde: string, hasta: string, codigoClave: string): Promise<number> {
-  const { data, error } = await tbl('m82_entregas').select('fecha').eq('org_id', orgId).in('estado', ['ACEPTADA', 'RECHAZADA']).gte('fecha', desde).lte('fecha', hasta)
+  const { data, error } = await tbl('m82_entregas').select('fecha').eq('org_id', orgId).in('estado', ['ACEPTADA', 'RECHAZADA', 'RETENIDA']).gte('fecha', desde).lte('fecha', hasta)
   if (error) throw error
   const fechas = Array.from(new Set((data ?? []).map((x: any) => x.fecha as string))).sort()
   const blobs: Blob[] = []

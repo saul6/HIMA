@@ -54,7 +54,7 @@ export interface M86SelloEvidencia {
   recibido_en: string; estado: 'POR_VERIFICAR' | 'VERIFICADA' | 'RECHAZADA'; verificado_en: string | null; nota: string | null; verifico?: string
 }
 export interface M86Detalle { m: M86Manifiesto; tarimas: M86Tarima[]; muestras: M86Muestra[]; evidencias: M86SelloEvidencia[] }
-export interface M86PapeletaRef { id: string; codigo: string; embalaje: string; cajas: number; estado: string; fecha: string; empresa: string }
+export interface M86PapeletaRef { id: string; codigo: string; embalaje: string; cajas: number; estado: string; fecha: string; empresa: string; rechazo: string | null; validada_en: string | null }
 
 const numOrNull = (v: any) => (v === null || v === undefined ? null : Number(v))
 const normM = (m: any): M86Manifiesto => ({
@@ -122,7 +122,7 @@ export function useM86Lista() {
 /** Papeletas PRO-07 recientes de la organización, para referenciar el cotejo de retención de una tarima. */
 export async function cargarPapeletasM86(orgId: string): Promise<M86PapeletaRef[]> {
   const desde = new Date(Date.now() - 30 * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' })
-  const { data } = await tbl('m84_papeletas').select('id, codigo, embalaje, cajas, estado, fecha, empresa').eq('org_id', orgId).gte('fecha', desde).order('fecha', { ascending: false })
+  const { data } = await tbl('m84_papeletas').select('id, codigo, embalaje, cajas, estado, fecha, empresa, rechazo, validada_en').eq('org_id', orgId).gte('fecha', desde).order('fecha', { ascending: false })
   return data ?? []
 }
 

@@ -890,7 +890,7 @@ async function cargarTodo(orgId: string, desde: string, hasta: string): Promise<
       .eq('org_id', orgId).eq('estado', 'ACEPTADA').gte('fecha', desde).lte('fecha', hasta).limit(2000),
     tbl('m83_grupos').select('rancho_id, fecha, ranchos(nombre)')
       .eq('org_id', orgId).neq('estado', 'CANCELADO').gte('fecha', desde).lte('fecha', hasta).limit(2000),
-    tbl('m84_papeletas').select('id, rancho_id, fecha, codigo, embalaje, cajas, estado, ranchos(nombre)')
+    tbl('m84_papeletas').select('id, rancho_id, fecha, codigo, embalaje, cajas, estado, rechazo, validada_en, ranchos(nombre)')
       .eq('org_id', orgId).gte('fecha', desde).lte('fecha', hasta).order('fecha', { ascending: false }).limit(500),
     tbl('m85_lecturas').select('rancho_id, fecha, ranchos(nombre)')
       .eq('org_id', orgId).gte('fecha', desde).lte('fecha', hasta).limit(5000),
@@ -916,7 +916,7 @@ async function cargarTodo(orgId: string, desde: string, hasta: string): Promise<
   porDia((l85 as any)?.data ?? [], 'M85', (n) => `Temperatura del conservador · ${n} lectura(s)`)
   for (const r of (p84 as any)?.data ?? []) {
     todos.push({ key: `M84-${r.id}`, modulo: 'M84', rancho_id: r.rancho_id, rancho_nombre: (r.ranchos as any)?.nombre ?? '—', fecha: r.fecha,
-      resumen: `Producto no conforme · #${r.codigo} ${r.embalaje} · ${r.cajas} cajas · ${String(r.estado).toLowerCase()}`, pdfRef: { tipo: 'M84', id: r.id } })
+      resumen: `Producto no conforme · #${r.codigo} ${r.embalaje} · ${r.cajas} cajas · ${r.estado === 'RETENIDA' ? (r.validada_en ? 'por decidir' : 'por validar') : String(r.estado).toLowerCase()}${r.rechazo ? ' · rechazo de recepción' : ''}`, pdfRef: { tipo: 'M84', id: r.id } })
   }
   for (const r of (m86 as any)?.data ?? []) {
     todos.push({ key: `M86-${r.id}`, modulo: 'M86', rancho_id: r.rancho_id, rancho_nombre: (r.ranchos as any)?.nombre ?? '—', fecha: r.fecha,
