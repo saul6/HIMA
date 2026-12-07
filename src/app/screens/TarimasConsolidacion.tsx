@@ -248,6 +248,8 @@ function Cuadre({ ranchoId }: { ranchoId: string }) {
 export function TarimasConsolidacion() {
   const { profile } = useAuthContext()
   const puedeCorregir = ['admin_org', 'super_admin'].includes(profile?.rol ?? '')
+  // Cambiar el número de una tarima: solo encargado y administrador (el operario lo pide al encargado).
+  const puedeEditarNumero = ['admin_org', 'asesor_tecnico', 'super_admin'].includes(profile?.rol ?? '')
   const { ranchos } = useRanchos()
   const [ranchoId, setRanchoId] = useState('')
   useEffect(() => { if (ranchos.length && !ranchoId) setRanchoId(ranchos[0].id) }, [ranchos, ranchoId])
@@ -299,11 +301,13 @@ export function TarimasConsolidacion() {
                   </div>
                   {t.estado === 'ARMADA' && (
                     <div className="flex flex-col gap-1 text-xs">
-                      <button type="button" className="underline" onClick={async () => {
-                        const v = window.prompt(`Nuevo número para la tarima ${t.numero}:`); if (v === null) return
-                        const m = window.prompt('Motivo:'); if (m === null) return
-                        try { await editarNumeroTarima(t.id, Number(v), m); toast.success('Número actualizado'); await refetch() } catch (e) { avisar(e) }
-                      }}>Número</button>
+                      {puedeEditarNumero && (
+                        <button type="button" className="underline" onClick={async () => {
+                          const v = window.prompt(`Nuevo número para la tarima ${t.numero}:`); if (v === null) return
+                          const m = window.prompt('Motivo:'); if (m === null) return
+                          try { await editarNumeroTarima(t.id, Number(v), m); toast.success('Número actualizado'); await refetch() } catch (e) { avisar(e) }
+                        }}>Número</button>
+                      )}
                       <button type="button" className="underline" style={{ color: 'var(--agro-danger-text)' }} onClick={async () => {
                         const m = window.prompt(`Deshacer la tarima ${t.numero} (sus cajas vuelven a disponibles; el número no se reutiliza). Motivo:`); if (m === null) return
                         try { await anularTarima(t.id, m); toast.success('Tarima deshecha'); await refetch() } catch (e) { avisar(e) }

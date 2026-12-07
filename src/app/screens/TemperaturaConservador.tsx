@@ -105,17 +105,15 @@ export function TemperaturaConservador() {
   // ── Corregir
   const [cor, setCor] = useState<M85Lectura | null>(null)
   const [corTemp, setCorTemp] = useState('')
-  const [corHora, setCorHora] = useState('')
   const [corMotivo, setCorMotivo] = useState('')
   async function corregir() {
     if (!cor) return
     const t = corTemp.trim() ? parsearTemperatura(corTemp) : null
     if (corTemp.trim() && t === null) { toast.error('Temperatura inválida'); return }
-    const medidaEn = corHora && corHora !== horaLocal(cor.medida_en) ? instanteLocal(cor.fecha, corHora).toISOString() : null
-    if (t === null && !medidaEn) { toast.error('No hay cambios'); return }
+    if (t === null || t === cor.temperatura) { toast.error('No hay cambios'); return }
     setGuardando(true)
     try {
-      await corregirM85({ lectura: cor.id, motivo: corMotivo, temperatura: t !== null && t !== cor.temperatura ? t : null, medidaEn })
+      await corregirM85({ lectura: cor.id, motivo: corMotivo, temperatura: t })
       toast.success('Lectura corregida; el valor anterior queda en el historial'); setCor(null); await refetch()
     } catch (e) { avisar(e) } finally { setGuardando(false) }
   }
@@ -300,14 +298,17 @@ export function TemperaturaConservador() {
                         <td className="px-3 py-2.5 font-semibold" style={f ? { color: 'var(--agro-danger-text)' } : undefined}>{fmtF(l.temperatura)} °{config.unidad}</td>
                         <td className="px-3 py-2.5 text-muted-foreground">{l.iniciales}{tardia ? ` · guardada ${horaLocal(l.guardada_en)}` : ''}</td>
                         <td className="px-3 py-2.5">
-                          {l.estado === 'INCIDENCIA_PENDIENTE' ? <Etiqueta tono="error">Incidencia pendiente</Etiqueta>
-                            : l.estado === 'INCIDENCIA_DOCUMENTADA' ? <Etiqueta tono="neutral">Incidencia documentada</Etiqueta>
-                            : null}
+                          <div className="flex flex-wrap items-center gap-1">
+                            {l.estado === 'INCIDENCIA_PENDIENTE' ? <Etiqueta tono="error">Incidencia pendiente</Etiqueta>
+                              : l.estado === 'INCIDENCIA_DOCUMENTADA' ? <Etiqueta tono="neutral">Incidencia documentada</Etiqueta>
+                              : null}
+                            {l.corregida_en && <Etiqueta tono="neutral">Corregida</Etiqueta>}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5 text-right">
                           {(esAdmin || l.usuario_id === profile?.id) && (
                             <button type="button" aria-label="Corregir lectura" className="rounded-lg border border-border p-1.5"
-                              onClick={() => { setCor(l); setCorTemp(''); setCorHora(horaLocal(l.medida_en)); setCorMotivo('') }}>
+                              onClick={() => { setCor(l); setCorTemp(''); setCorMotivo('') }}>
                               <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
                             </button>
                           )}
@@ -329,10 +330,11 @@ export function TemperaturaConservador() {
                     <span className="flex-1 text-xs text-muted-foreground truncate">
                       {l.iniciales}{tardia ? ` · guardada ${horaLocal(l.guardada_en)}` : ''}
                       {l.estado === 'INCIDENCIA_PENDIENTE' ? ' · incidencia pendiente' : l.estado === 'INCIDENCIA_DOCUMENTADA' ? ' · incidencia documentada' : ''}
+                      {l.corregida_en ? ' · Corregida' : ''}
                     </span>
                     {(esAdmin || l.usuario_id === profile?.id) && (
                       <button type="button" aria-label="Corregir lectura" className="p-1.5 rounded-lg border border-border"
-                        onClick={() => { setCor(l); setCorTemp(''); setCorHora(horaLocal(l.medida_en)); setCorMotivo('') }}>
+                        onClick={() => { setCor(l); setCorTemp(''); setCorMotivo('') }}>
                         <Pencil className="w-3.5 h-3.5 text-muted-foreground" />
                       </button>
                     )}
@@ -378,15 +380,10 @@ export function TemperaturaConservador() {
         {cor && (
           <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-4" style={{ flex: 1 }}>
             <p className="text-sm">Registrada: {fechaCorta(cor.fecha)} {horaLocal(cor.medida_en)} · {fmtF(cor.temperatura)} °{config.unidad} · {cor.iniciales}</p>
-            <div className="flex gap-3">
-              <div className="flex-1 space-y-1">
-                <label className="text-xs text-muted-foreground font-semibold">Temperatura correcta (°{config.unidad})</label>
-                <input inputMode="decimal" className={fieldCls} value={corTemp} placeholder={fmtF(cor.temperatura)} onChange={e => setCorTemp(e.target.value.replace(/[^0-9.,-]/g, ''))} />
-              </div>
-              <div className="flex-1 space-y-1">
-                <label className="text-xs text-muted-foreground font-semibold">Hora real de medición</label>
-                <HoraInput24 value={corHora} onChange={setCorHora} ariaLabel="Hora real de medición" />
-              </div>
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground font-semibold">Temperatura correcta (°{config.unidad})</label>
+              <input inputMode="decimal" className={fieldCls} value={corTemp} placeholder={fmtF(cor.temperatura)} onChange={e => setCorTemp(e.target.value.replace(/[^0-9.,-]/g, ''))} />
+              <p className="text-xs text-muted-foreground">La hora de una lectura no se cambia.</p>
             </div>
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground font-semibold">Motivo de la corrección *</label>

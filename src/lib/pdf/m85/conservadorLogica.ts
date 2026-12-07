@@ -12,6 +12,9 @@ export interface LecturaBase {
   estado: 'REGISTRADA' | 'INCIDENCIA_PENDIENTE' | 'INCIDENCIA_DOCUMENTADA'
   observacion: string | null
   accion: string | null
+  /** Marca de corrección de temperatura (la hora de una lectura no se cambia). */
+  corregida_en?: string | null
+  corregido_por?: string | null
 }
 
 export const horaLocal = (iso: string) =>
