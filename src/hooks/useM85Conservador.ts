@@ -69,9 +69,10 @@ export async function documentarM85(lectura: string, observacion: string, accion
   if (error) throw error
 }
 
-export async function corregirM85(p: { lectura: string; motivo: string; temperatura?: number | null; medidaEn?: string | null }): Promise<void> {
+/** Corrige solo la temperatura: la hora de una lectura no se cambia (el servidor responde M85_HORA_BLOQUEADA si se manda otra). */
+export async function corregirM85(p: { lectura: string; motivo: string; temperatura: number }): Promise<void> {
   const { error } = await rpc('m85_corregir', {
-    p_lectura: p.lectura, p_motivo: p.motivo, p_temperatura: p.temperatura ?? null, p_medida_en: p.medidaEn ?? null,
+    p_lectura: p.lectura, p_motivo: p.motivo, p_temperatura: p.temperatura, p_medida_en: null,
   })
   if (error) throw error
 }
