@@ -8,7 +8,6 @@ import { useNavigate } from 'react-router'
 import { HoraInput24 } from '@/app/components/HoraInput24'
 import { BottomSheet } from '@/app/components/BottomSheet'
 import { ModuloHeader } from '@/app/components/ModuloHeader'
-import { Fab } from '@/app/components/Fab'
 import { Boton } from '@/app/components/ui-mady/Boton'
 import { Etiqueta, type TonoEtiqueta } from '@/app/components/ui-mady/Etiqueta'
 import { ListaTarjetas } from '@/app/components/ui-mady/ListaTarjetas'
@@ -196,7 +195,9 @@ export function ManifiestoPorTarima() {
     try {
       const d = await cargarDetalleM86(id); setDet(d)
       cargarTarimasRegM86(d.m.rancho_id, d.m.empresa, d.m.id).then(setRegs).catch(() => setRegs([]))
-      setAbierta(d.m.carga_en ? (d.m.salida_en || d.m.estado === 'CARGA_COMPLETA' ? 'C' : 'B') : 'A')
+      // Las tres secciones se llenan en cualquier orden: se abre la primera con algo pendiente.
+      const hayTarimas = d.tarimas.some(t => t.estado === 'CARGADA')
+      setAbierta(!d.m.llegada_en || d.m.it_buen_estado === null ? 'A' : !d.m.carga_en || !hayTarimas || d.m.itar_remontado === null ? 'B' : 'C')
     } catch (e) { avisar(e) } finally { setCargandoDet(false) }
   }
   useEffect(() => { if (selId) recargar(selId); else setDet(null) }, [selId]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -330,7 +331,7 @@ export function ManifiestoPorTarima() {
         <div className="p-4 space-y-2 max-w-3xl min-[1224px]:max-w-none w-full mx-auto">
           {error && <p className="text-xs" style={{ color: 'var(--agro-danger-text)' }}>Error al cargar manifiestos.</p>}
           {loading ? <ListaSkeleton rejilla /> : manifiestos.length === 0 ? (
-            <EstadoVacio icono={Truck} titulo="Sin manifiestos" ayuda="Crea el manifiesto cuando llegue el tráiler con el botón +" />
+            <EstadoVacio icono={Truck} titulo="Sin manifiestos" ayuda="Crea el manifiesto cuando llegue el tráiler con el botón «Nuevo manifiesto»" />
           ) : (
             <ListaTarjetas>
               {manifiestos.map((m: M86Manifiesto) => (
@@ -365,11 +366,13 @@ export function ManifiestoPorTarima() {
               ))}
             </ListaTarjetas>
           )}
+          <Boton type="button" className="w-full" onClick={() => { setNuevo({ empresa: 'DRISCOLL' }); setNuevoOpen(true) }}>
+            <Plus className="w-4 h-4" /> Nuevo manifiesto
+          </Boton>
         </div>
         <ConsolidadoRangoSheet open={consolidadoOpen} onClose={() => setConsolidadoOpen(false)}
           ayuda="Todos los manifiestos del periodo en un solo PDF." vacio="No hay manifiestos en ese periodo"
           onGenerar={(desde, hasta) => generarManifiestoPorTarimaConsolidadoPDF(orgId ?? '', desde, hasta, codigoClave)} />
-        <Fab onClick={() => { setNuevo({ empresa: 'DRISCOLL' }); setNuevoOpen(true) }} aria-label="Nuevo manifiesto" />
         <BottomSheet open={nuevoOpen} onClose={() => { if (!guardando) setNuevoOpen(false) }} height="85%">
           <div className="flex items-center justify-between px-4 pt-4 pb-3 border-b border-border">
             <h2 className="text-base text-foreground font-semibold">Nuevo manifiesto</h2>
@@ -404,6 +407,26 @@ export function ManifiestoPorTarima() {
   const cierreLocal = m?.estado === 'CIERRE_LOCAL_SELLO_PENDIENTE'
   const cerrado = m?.estado === 'CERRADO' || cierreLocal
   const suspendido = m?.estado === 'SUSPENDIDO'
+  // Con la primera conformidad registrada, lo firmado ya no cambia (el servidor responde M86_FIRMADO).
+  const firmado = !!(m?.conf_emergent_en || m?.conf_cliente_en || m?.conf_chofer_en)
+  // Transporte inspeccionado y NO conforme: no se pueden cargar tarimas hasta corregir y reinspeccionar.
+  const transporteNoConforme = !!m && m.it_buen_estado !== null && !transporteOk
+  // Lo que falta para registrar las conformidades (mismas reglas y textos que M86_CIERRE del servidor, en el mismo orden).
+  const faltantes: string[] = []
+  if (m) {
+    if (!m.llegada_en) faltantes.push('la llegada del camión')
+    if (m.it_buen_estado === null) faltantes.push('la inspección del transporte')
+    else if (!transporteOk) faltantes.push('la inspección del transporte conforme')
+    if (!m.carga_en) faltantes.push('el inicio de carga')
+    if (cargadas.length === 0) faltantes.push('al menos una tarima cargada')
+    if (!tarimasOk) faltantes.push('la inspección de tarimas completa y conforme')
+    if (!m.termografo_folio?.trim()) faltantes.push('el folio del chismógrafo')
+    if (!m.sello_estado || (m.sello_estado === 'COLOCADO' && !m.sello_folio?.trim())) faltantes.push('el sello (colocado o pendiente por consolidado)')
+    if (!m.salida_en) faltantes.push('la salida del camión')
+    const ts = [m.llegada_en, m.carga_en, m.salida_en].map(x => (x ? new Date(x).getTime() : null))
+    const presentes = ts.filter((x): x is number => x !== null)
+    if (presentes.some((x, i) => i > 0 && x < presentes[i - 1])) faltantes.push('las horas en orden (llegada, carga, salida)')
+  }
 
   return (
     <div className="flex flex-col min-h-full bg-background pb-safe-nav">
@@ -433,6 +456,12 @@ export function ManifiestoPorTarima() {
               <span className="text-xs" style={{ color: 'var(--agro-danger-text)' }}>Suspendido: {m.suspendido_motivo}</span>
               <Boton type="button" tamano="sm" onClick={() => accion('REANUDAR', {}, 'Manifiesto reanudado')}>Reanudar</Boton>
             </div>
+          )}
+
+          {firmado && !cerrado && (
+            <p className="rounded-xl p-3 text-xs" style={{ backgroundColor: 'var(--agro-info-fill)', color: 'var(--agro-info-text)' }}>
+              Ya hay conformidades registradas: la carga y los datos del embarque ya no cambian.
+            </p>
           )}
 
           {/* Escritorio: resumen del transporte y tarjetas de avance (eligen la misma etapa que antes) */}
@@ -465,22 +494,23 @@ export function ManifiestoPorTarima() {
               <p>Tractor {m.tractor_placas ?? '—'} / econ. {m.tractor_economico ?? '—'} · Caja {m.caja_pies ?? '—'} pies / econ. {m.caja_economico ?? '—'}</p>
             </div>
             {!cerrado && <button type="button" className="text-xs underline min-[1224px]:hidden" style={{ color: 'var(--primary)' }} onClick={() => { setDatos({}); setDatosOpen(true) }}>Cotejar o corregir datos del transporte y folio</button>}
-            <EventoCamion etiqueta="Llegada" en={m.llegada_en} t={m.llegada_temp} unidad={u} deshabilitado={cerrado || suspendido}
+            <EventoCamion etiqueta="Llegada" en={m.llegada_en} t={m.llegada_temp} unidad={u} deshabilitado={cerrado || suspendido || firmado}
               onGuardar={async (t, en) => { await accion('LLEGADA', { temp: t, en }, 'Llegada registrada') }} />
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs" style={{ color: m.it_buen_estado === null ? 'var(--muted-foreground)' : transporteOk ? 'var(--agro-success-text)' : 'var(--agro-danger-text)' }}>
                 {m.it_buen_estado === null ? 'Inspección del transporte pendiente' : transporteOk ? 'Transporte conforme' : 'Transporte NO conforme: detener carga, corregir y reinspeccionar'}
               </span>
-              <Boton type="button" tamano="sm" variante="secundario" disabled={!!m.carga_en || cerrado || suspendido}
+              <Boton type="button" tamano="sm" variante="secundario" disabled={cerrado || suspendido || firmado}
                 onClick={() => { setIt({ buen_estado: null, limpio: null, plagas: null }); setItOpen(true) }}>Inspección del transporte</Boton>
             </div>
           </Etapa>
 
           {/* B · Carga */}
           <Etapa titulo={`B · Carga (${cargadas.length} tarimas · ${totales.reduce((a, t) => a + t.cajas, 0)} cajas)`} hecho={!!m.carga_en && tarimasOk && cargadas.length > 0} abierta={abierta === 'B'} onToggle={() => setAbierta('B')}>
-            <EventoCamion etiqueta="Carga" en={m.carga_en} t={m.carga_temp} unidad={u} deshabilitado={!m.llegada_en || !transporteOk || cerrado || suspendido}
+            <EventoCamion etiqueta="Carga" en={m.carga_en} t={m.carga_temp} unidad={u} deshabilitado={transporteNoConforme || cerrado || suspendido || firmado}
               onGuardar={async (t, en) => { await accion('CARGA', { temp: t, en }, 'Inicio de carga registrado') }} />
-            {!m.salida_en && !cerrado && !suspendido && (
+            {transporteNoConforme && <p className="text-xs" style={{ color: 'var(--agro-danger-text)' }}>Transporte NO conforme: no se pueden cargar tarimas hasta corregir y reinspeccionar.</p>}
+            {!cerrado && !suspendido && !firmado && !transporteNoConforme && (
               <div className="rounded-[0.625rem] border border-border p-3 space-y-2">
                 <p className="text-xs font-semibold">Tarimas registradas de {m.empresa}</p>
                 {regs.length === 0 ? <p className="text-xs text-muted-foreground">No hay tarimas armadas disponibles para esta empresa.</p> : (
@@ -507,22 +537,20 @@ export function ManifiestoPorTarima() {
                     <Boton type="button" tamano="sm" variante="secundario" className="flex-1" disabled={regGuardando} onClick={() => accionReg('LIBERAR_RESERVA')}>Liberar reserva</Boton>
                   </div>
                   <p className="text-xs text-muted-foreground">Reservar aparta la tarima para este manifiesto; no la cuenta como cargada.</p>
-                  {m.carga_en ? (<>
-                    <label className="flex items-start gap-2 text-xs">
-                      <input type="checkbox" className="mt-0.5" checked={regCotejo} onChange={e => setRegCotejo(e.target.checked)} />
-                      <span>Cotejé físicamente las tarimas elegidas: están arriba del tráiler, con su identificación y papeleta.</span>
-                    </label>
-                    <Boton type="button" className="w-full" cargando={regGuardando} onClick={() => accionReg('CARGAR_TARIMAS')}>Confirmar carga de {regSel.length || ''} tarima(s)</Boton>
-                  </>) : <p className="text-xs text-muted-foreground">Registra el inicio de carga para confirmar tarimas cargadas.</p>}
+                  <label className="flex items-start gap-2 text-xs">
+                    <input type="checkbox" className="mt-0.5" checked={regCotejo} onChange={e => setRegCotejo(e.target.checked)} />
+                    <span>Cotejé físicamente las tarimas elegidas: están arriba del tráiler, con su identificación y papeleta.</span>
+                  </label>
+                  <Boton type="button" className="w-full" cargando={regGuardando} onClick={() => accionReg('CARGAR_TARIMAS')}>Confirmar carga de {regSel.length || ''} tarima(s)</Boton>
                 </>)}
               </div>
             )}
-            {m.carga_en && !m.salida_en && !cerrado && !suspendido && regs.length > 0 && (
+            {!cerrado && !suspendido && !firmado && !transporteNoConforme && regs.length > 0 && (
               <button type="button" className="text-xs underline" style={{ color: 'var(--primary)' }} onClick={() => setManualOpen(o => !o)}>
                 {manualOpen ? 'Ocultar captura manual' : 'Captura manual (tarima sin registro en M.A.D.Y.)'}
               </button>
             )}
-            {m.carga_en && !m.salida_en && !cerrado && !suspendido && (manualOpen || regs.length === 0) && (
+            {!cerrado && !suspendido && !firmado && !transporteNoConforme && (manualOpen || regs.length === 0) && (
               <div className="rounded-[0.625rem] border border-border p-3 space-y-2">
                 <div className="flex gap-2 items-end">
                   <div className="w-32 space-y-1">
@@ -587,7 +615,7 @@ export function ManifiestoPorTarima() {
                       <b>Tarima {t.numero}</b> · {t.clasificacion} · {t.lineas.reduce((a, l) => a + l.cajas, 0)} cajas
                       <p className="text-xs text-muted-foreground truncate">{t.lineas.map(l => { const pr = productoresDe(t, l.codigo); return `#${l.codigo} ${l.presentacion} ×${l.cajas}${pr ? ` · Prod. ${pr}` : ''}` }).join(' · ')}</p>
                     </div>
-                    {!m.salida_en && !cerrado && (
+                    {!cerrado && !firmado && (
                       <button type="button" className="text-xs underline flex-shrink-0" onClick={async () => {
                         const motivo = window.prompt(`Retirar la tarima ${t.numero}. Motivo (queda en el historial):`)
                         if (motivo !== null) await accion('RETIRAR_TARIMA', { tarima_id: t.id, motivo }, `Tarima ${t.numero} retirada`)
@@ -597,13 +625,13 @@ export function ManifiestoPorTarima() {
                 ))}
               </ul>
             )}
-            {m.carga_en && (
+            {(
               <div className="flex flex-wrap gap-2 items-center justify-between">
                 <span className="text-xs text-muted-foreground">{det!.muestras.length} tarima(s) medidas · {m.itar_remontado === null ? 'Inspección de tarimas pendiente' : tarimasOk ? 'Tarimas conformes' : 'Tarimas con desviación: corregir y reinspeccionar'}</span>
                 <div className="flex gap-2">
-                  <Boton type="button" tamano="sm" variante="secundario" disabled={!!m.salida_en || cargadas.length === 0 || cerrado}
+                  <Boton type="button" tamano="sm" variante="secundario" disabled={cargadas.length === 0 || cerrado || firmado}
                     onClick={() => { setMuestra({ numero: '', superior: '', medio: '', inferior: '' }); setMuestraOpen(true) }}><Thermometer className="w-4 h-4" /> Temperatura de fruta</Boton>
-                  <Boton type="button" tamano="sm" variante="secundario" disabled={!!m.salida_en || cerrado}
+                  <Boton type="button" tamano="sm" variante="secundario" disabled={cerrado || firmado}
                     onClick={() => { setItar({}); setItarOpen(true) }}>Inspección de tarimas</Boton>
                 </div>
               </div>
@@ -615,7 +643,7 @@ export function ManifiestoPorTarima() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <label className="text-xs text-muted-foreground font-semibold">N° de chismógrafo (folio real)</label>
-                <input className={fieldCls} maxLength={40} value={termo} disabled={!!m.salida_en || cerrado} onChange={e => setTermo(e.target.value)} />
+                <input className={fieldCls} maxLength={40} value={termo} disabled={cerrado || firmado} onChange={e => setTermo(e.target.value)} />
               </div>
               <div className="space-y-1">
                 <label className="text-xs text-muted-foreground font-semibold">Sello</label>
@@ -623,13 +651,13 @@ export function ManifiestoPorTarima() {
                   <Chip activo={selloEstado === 'COLOCADO'} onClick={() => setSelloEstado('COLOCADO')}>Colocado</Chip>
                   <Chip activo={selloEstado === 'PENDIENTE_CONSOLIDADO'} onClick={() => setSelloEstado('PENDIENTE_CONSOLIDADO')}>Pendiente por consolidado</Chip>
                 </div>
-                {selloEstado === 'COLOCADO' && <input className={fieldCls} maxLength={40} placeholder="N° de sello verificado" value={selloFolio} disabled={!!m.salida_en || cerrado} onChange={e => setSelloFolio(e.target.value)} />}
+                {selloEstado === 'COLOCADO' && <input className={fieldCls} maxLength={40} placeholder="N° de sello verificado" value={selloFolio} disabled={cerrado || firmado} onChange={e => setSelloFolio(e.target.value)} />}
               </div>
             </div>
-            {!m.salida_en && !cerrado && (
+            {!cerrado && !firmado && (
               <Boton type="button" variante="secundario" tamano="sm" onClick={() => accion('FOLIOS', { termografo: termo, sello_estado: selloEstado, sello_folio: selloFolio }, 'Folios guardados')}>Guardar chismógrafo y sello</Boton>
             )}
-            <EventoCamion etiqueta="Salida" en={m.salida_en} t={m.salida_temp} unidad={u} deshabilitado={!m.carga_en || cerrado || suspendido}
+            <EventoCamion etiqueta="Salida" en={m.salida_en} t={m.salida_temp} unidad={u} deshabilitado={cerrado || suspendido || firmado}
               onGuardar={async (t, en) => { await accion('SALIDA', { temp: t, en }, 'Salida registrada') }} />
             {totales.length > 0 && (
               <div className="rounded-[0.625rem] border border-border p-2 text-xs space-y-0.5">
@@ -641,10 +669,15 @@ export function ManifiestoPorTarima() {
               <textarea className={areaCls} rows={3} maxLength={2000} value={obs} disabled={cerrado} onChange={e => setObs(e.target.value)} placeholder="Diferencias, desviaciones, referencias a incidentes o retenciones" />
               {!cerrado && <Boton type="button" tamano="sm" variante="secundario" onClick={() => accion('OBSERVACIONES', { texto: obs }, 'Observaciones guardadas')}>Guardar observaciones</Boton>}
             </div>
-            {m.salida_en && (
+            {(
               <div className="space-y-2">
                 <TituloSeccion>Conformidades (firma manuscrita en papel)</TituloSeccion>
-                {([['EMERGENT', 'Responsable de la instalación', m.conf_emergent_en, m.conf_emergent_nombre], ['CLIENTE', 'Responsable empresa', m.conf_cliente_en, m.conf_cliente_nombre], ['CHOFER', 'Chofer', m.conf_chofer_en, m.conf_chofer_nombre]] as const).map(([tipo, etq, en, nom]) => (
+                {!firmado && faltantes.length > 0 ? (
+                  <p className="rounded-[0.625rem] border border-border p-3 text-xs">
+                    Para registrar las conformidades falta: {faltantes.join('; ')}.
+                  </p>
+                ) : null}
+                {(firmado || faltantes.length === 0) && ([['EMERGENT', 'Responsable de la instalación', m.conf_emergent_en, m.conf_emergent_nombre], ['CLIENTE', 'Responsable empresa', m.conf_cliente_en, m.conf_cliente_nombre], ['CHOFER', 'Chofer', m.conf_chofer_en, m.conf_chofer_nombre]] as const).map(([tipo, etq, en, nom]) => (
                   <div key={tipo} className="flex gap-2 items-center">
                     <span className="text-xs w-40 flex-shrink-0">{etq}</span>
                     {en ? <span className="text-sm">Conformidad registrada: {nom} · {horaLocal(en)}</span> : (<>
@@ -698,7 +731,7 @@ export function ManifiestoPorTarima() {
               </div>
             </div>
           ))}
-          <p className="text-xs text-muted-foreground">No sustituye la revisión de integridad de 7 puntos del contenedor. Si algo no es conforme, la carga queda bloqueada hasta corregir y reinspeccionar.</p>
+          <p className="text-xs text-muted-foreground">No sustituye la revisión de integridad de 7 puntos del contenedor. Si algo no es conforme, no se pueden cargar tarimas hasta corregir y reinspeccionar.</p>
           <Boton type="button" className="w-full" disabled={it.buen_estado === null || it.limpio === null || it.plagas === null}
             onClick={async () => { if (await accion('INSPECCION_TRANSPORTE', it, 'Inspección guardada')) setItOpen(false) }}>Guardar inspección</Boton>
         </div>
