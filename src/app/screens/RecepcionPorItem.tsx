@@ -26,6 +26,7 @@ import {
   useM82Catalogo, useM82Entregas, crearEntregaM82, altaRapidaItemM82, completarItemM82, cargarDictamenDiaM82, guardarDictamenDiaM82, borrarDictamenDiaM82, type M82DictamenDia, dictaminarEntregaM82, aceptarConRechazosM82, rechazarEntregaM82, borrarEntregaM82, mensajeErrorM82,
   cargarProductorFrutaM82, cargarProductoresM82, type M82ProductorFruta,
   cargarHojasM82, firmarHojaM82, autoArmarM82, cargarFirmantesM82, designarFirmanteM82,
+  conteoCambiado, confirmarCoincidenciasM82, cargarHistorialConteoM82, type M82ConteoHistorial,
   type M82Entrega, type M82Estado, type M82Item, type M82Hoja, type M82RolHoja, type M82AutoGrupo, type M82Firmante,
 } from '@/hooks/useM82Recepcion'
 import { generarRecepcionPorItemPDF, generarRecepcionPorItemConsolidadoPDF } from '@/lib/pdf/m82/generarRecepcionPorItemPDF'
@@ -89,6 +90,32 @@ function FilaCompletar({ item, bloques, onCompletar }: {
       <input className={fieldCls} inputMode="numeric" pattern="[0-9]*" placeholder="Capacidad en cajas (opcional)" aria-label={`Capacidad en cajas del ítem ${item.codigo}`}
         value={cap} onChange={e => setCap(e.target.value.replace(/\D/g, ''))} />
       <Boton type="button" tamano="sm" onClick={guardar} cargando={guardando} className="w-full">Completar ítem</Boton>
+    </div>
+  )
+}
+
+const fechaHoraMX = (iso: string) => new Date(iso).toLocaleString('es-MX', { timeZone: 'America/Mexico_City', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
+
+/** Historial de conteo de un renglón: cantidad previa → nueva, quién, cuándo y motivo. Solo lectura. */
+function HistorialConteo({ lineaId }: { lineaId: string }) {
+  const [filas, setFilas] = useState<M82ConteoHistorial[] | null>(null)
+  const [fallo, setFallo] = useState(false)
+  useEffect(() => {
+    let vivo = true
+    cargarHistorialConteoM82(lineaId).then(r => { if (vivo) setFilas(r) }).catch(() => { if (vivo) setFallo(true) })
+    return () => { vivo = false }
+  }, [lineaId])
+  return (
+    <div className="mt-1 rounded-[0.625rem] border border-border p-2 text-xs space-y-1" aria-live="polite">
+      {fallo ? <p style={{ color: 'var(--agro-danger-text)' }}>No se pudo cargar el historial de conteo.</p>
+        : filas === null ? <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
+        : filas.length === 0 ? <p className="text-muted-foreground">Sin cambios de conteo: la cantidad es la del primer conteo.</p>
+        : filas.map(h => (
+          <p key={h.id}>
+            <b>{h.cajas_previa ?? '—'} → {h.cajas_nueva}</b> cajas · {h.origen === 'SISTEMA' ? 'Sistema' : (h.usuario || 'Usuario')} · {fechaHoraMX(h.en)}
+            {h.motivo ? <span className="text-muted-foreground"> · {h.motivo}</span> : null}
+          </p>
+        ))}
     </div>
   )
 }
@@ -314,12 +341,31 @@ export function RecepcionPorItem() {
   const [obs, setObs] = useState('')
   const [rech, setRech] = useState<Record<string, { motivo: string; disposicion: string; cajas: string }>>({})  // linea_id → rechazo (cajas empieza vacío y es obligatorio)
   const [dispTotal, setDispTotal] = useState('Devolución al productor')
+  // Conteo ya capturado: cambiarlo pide motivo (R03). Historial abierto por renglón.
+  const [motivosConteo, setMotivosConteo] = useState<Record<string, string>>({})
+  const [histAbierto, setHistAbierto] = useState<string[]>([])
+  const alternarHistorial = (id: string) => setHistAbierto(x => x.includes(id) ? x.filter(y => y !== id) : [...x, id])
+  // Tras guardar conteos sueltos, el renglón abierto toma los datos nuevos de la lista recargada.
+  useEffect(() => { setSel(s => (s ? entregas.find(x => x.id === s.id) ?? s : s)) }, [entregas])
 
   function abrirDictamen(e: M82Entrega) {
     setSel(e)
+    setMotivosConteo({}); setHistAbierto([])
     setCajasConf(Object.fromEntries(e.lineas.map(l => [l.id, String(l.cajas_confirmadas ?? l.cajas_declaradas)])))
     setBe(e.limp_be); setLim(e.limp_l); setLp(e.limp_lp); setPase(e.pase_anden); setObs(e.observaciones ?? ''); setRech({}); setDispTotal('Devolución al productor')
     setSheet('dictamen')
+  }
+
+  /** Renglones sin conteo cuya cantidad escrita es la declarada: son los que «Confirmar coincidencias» deja contados de una vez. */
+  const coincidentes = sel ? sel.lineas.filter(l => l.cajas_confirmadas == null && cajasConf[l.id] === String(l.cajas_declaradas)) : []
+  async function confirmarCoincidencias() {
+    if (!sel || coincidentes.length === 0) return
+    setGuardando(true)
+    try {
+      const r = await confirmarCoincidenciasM82(sel.id, coincidentes.map(l => l.id))
+      toast.success(`${r.confirmados} renglón(es) confirmados con su cantidad declarada${r.sin_conteo > 0 ? ` · faltan ${r.sin_conteo} por contar` : ''}`)
+      await refetch()
+    } catch (e) { avisar(e); await refetch() } finally { setGuardando(false) }
   }
 
   async function dictaminar(estado: 'ACEPTADA' | 'RETENIDA' | 'RECHAZADA') {
@@ -331,6 +377,9 @@ export function RecepcionPorItem() {
       const v = cajasConf[l.id] ?? ''
       if (!/^\d+$/.test(v)) { toast.error(`Indica las cajas físicas del ítem ${l.codigo}`); return }
       cajas[l.id] = Number(v)
+      if (conteoCambiado(l, cajas[l.id]) && (motivosConteo[l.id] ?? '').trim().length < 3) {
+        toast.error(`Escribe el motivo del cambio de conteo del ítem ${l.codigo} (ya tenía ${l.cajas_confirmadas} cajas)`); return
+      }
     }
     const rechIds = Object.keys(rech)
     const cajasRech: Record<string, number> = {}
@@ -350,7 +399,7 @@ export function RecepcionPorItem() {
     setGuardando(true)
     try {
       if (estado === 'ACEPTADA' && rechIds.length > 0) {
-        const r = await aceptarConRechazosM82(sel, { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs },
+        const r = await aceptarConRechazosM82(sel, { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs, motivos: motivosConteo },
           rechIds.map(id => ({ linea_id: id, cajas: cajasRech[id], motivo: rech[id].motivo.trim(), disposicion: rech[id].disposicion.trim() })))
         toast.success(`Entrega aceptada: ${r?.cajas_rechazadas ?? '—'} caja(s) rechazadas quedan retenidas; falta validar y decidir en Producto No Conforme`, { duration: 9000 })
         setSheet(null)
@@ -358,7 +407,7 @@ export function RecepcionPorItem() {
         await refetch()
         return
       }
-      const dictamen = { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs }
+      const dictamen = { estado, cajas, limp_be: be, limp_l: lim, limp_lp: lp, pase_anden: pase, observaciones: obs, motivos: motivosConteo }
       let previas = 0
       let rechazo: Awaited<ReturnType<typeof rechazarEntregaM82>> | null = null
       if (estado === 'RECHAZADA') { rechazo = await rechazarEntregaM82(sel, dictamen, obs, dispTotal); previas = Number(rechazo?.papeletas_previas ?? 0) }
@@ -525,9 +574,19 @@ export function RecepcionPorItem() {
                       {e.lineas.map(l => {
                         const it = itemPorCodigo.get(l.codigo)
                         return (
-                          <li key={l.id} className="text-xs flex justify-between gap-2">
+                          <li key={l.id} className="text-xs">
+                           <div className="flex justify-between gap-2">
                             <span className="truncate"><b>{l.codigo}</b> · {it?.presentacion ?? ''} <span className="text-muted-foreground">· {tituloBloque(it)} · {l.clasificacion === 'ORG' ? 'Org' : 'Conv'}</span></span>
                             <span className="flex-shrink-0 font-semibold">{l.cajas_confirmadas ?? l.cajas_declaradas}{l.cajas_confirmadas != null && l.cajas_confirmadas !== l.cajas_declaradas ? ` (decl. ${l.cajas_declaradas})` : ''}{l.cajas_rechazadas > 0 && <span className="font-normal" style={{ color: 'var(--agro-danger-text)' }}> · rech. {l.cajas_rechazadas}</span>}{l.cajas_por_decidir > 0 && <span className="font-normal text-muted-foreground"> · por decidir {l.cajas_por_decidir}</span>}</span>
+                           </div>
+                           {l.cajas_confirmadas != null && (
+                             <div>
+                               <button type="button" className="underline text-muted-foreground" aria-expanded={histAbierto.includes(l.id)} onClick={() => alternarHistorial(l.id)}>
+                                 {histAbierto.includes(l.id) ? 'Ocultar historial de conteo' : 'Historial de conteo'}
+                               </button>
+                               {histAbierto.includes(l.id) && <HistorialConteo key={`${l.id}-${l.cajas_confirmadas}`} lineaId={l.id} />}
+                             </div>
+                           )}
                           </li>
                         )
                       })}
@@ -561,10 +620,10 @@ export function RecepcionPorItem() {
             titulo="Tarimas en consolidación"
             acciones={<button type="button" aria-label="Cerrar" onClick={() => setArmado(null)}><X className="w-4 h-4 text-muted-foreground" /></button>}
           >
-            <p className="mb-3 flex items-center gap-1.5 text-xs text-muted-foreground"><Boxes className="w-3.5 h-3.5" /> Productor {armado.productor} · {armado.empresa}</p>
+            <p className="mb-3 flex items-center gap-1.5 text-xs text-muted-foreground"><Boxes className="w-3.5 h-3.5" /> Entrega del productor {armado.productor} · {armado.empresa}</p>
             <div className="space-y-3">
               {armado.grupos.map(g => (
-                <div key={g.codigo + g.clasificacion}>
+                <div key={`${g.empresa ?? ''}|${g.codigo}|${g.clasificacion}`}>
                   <div className="flex items-baseline justify-between gap-2">
                     <p className="min-w-0 text-xs"><b>#{g.codigo}</b> {g.presentacion ?? ''} · <Etiqueta tono="neutral" className="font-normal">{g.clasificacion === 'ORG' ? 'Org' : 'Conv'}</Etiqueta></p>
                     {g.capacidad != null && <span className="flex-shrink-0 text-xs text-muted-foreground">{g.remanente} / {g.capacidad}</span>}
@@ -585,7 +644,8 @@ export function RecepcionPorItem() {
                 </div>
               ))}
             </div>
-            <p className="mt-3 text-xs text-muted-foreground">El remanente se completa con las siguientes recepciones del mismo productor e ítem.</p>
+            <p className="mt-3 text-xs text-muted-foreground">El saldo del mismo ítem se une en orden de llegada, entre productores y folios; el remanente se completa con las siguientes recepciones.</p>
+            {armado.grupos.some(g => g.armadas.length > 0) && <p className="mt-1 text-xs text-muted-foreground">Las tarimas armadas quedan pendientes de validación física: se validan en Tarimas y Consolidación antes de moverlas.</p>}
           </Panel>
         )}
 
@@ -818,6 +878,14 @@ export function RecepcionPorItem() {
             <p className="text-sm"><b>{sel.hora}</b> · Productor {sel.codigo_productor} · {sel.empresa}</p>
             <section className="space-y-2">
               <TituloSeccion>Cajas físicas por ítem</TituloSeccion>
+              {sel.lineas.some(l => l.cajas_confirmadas == null) && (
+                <div className="flex items-center justify-between gap-2 rounded-[0.625rem] border border-border p-2">
+                  <p className="text-xs text-muted-foreground">Los renglones sin conteo que coinciden con lo declarado se cuentan de una vez; los demás los capturas tú.</p>
+                  <Boton type="button" tamano="sm" variante="secundario" onClick={confirmarCoincidencias} disabled={guardando || coincidentes.length === 0} className="flex-shrink-0">
+                    Confirmar coincidencias ({coincidentes.length})
+                  </Boton>
+                </div>
+              )}
               {sel.lineas.map(l => {
                 const it = itemPorCodigo.get(l.codigo)
                 const r = rech[l.id]
@@ -839,6 +907,21 @@ export function RecepcionPorItem() {
                         className="w-20 h-10 rounded-[0.625rem] border border-border-control bg-input-background px-2 text-sm text-right"
                         value={cajasConf[l.id] ?? ''} onChange={e => setCajasConf(c => ({ ...c, [l.id]: e.target.value.replace(/\D/g, '') }))} />
                     </div>
+                    {l.cajas_confirmadas != null && (
+                      <div className="space-y-1">
+                        <p className="text-xs text-muted-foreground">
+                          Conteo capturado: <b>{l.cajas_confirmadas}</b> cajas. Para cambiarlo escribe el motivo; queda en el historial. · {' '}
+                          <button type="button" className="underline" aria-expanded={histAbierto.includes(l.id)} onClick={() => alternarHistorial(l.id)}>
+                            {histAbierto.includes(l.id) ? 'Ocultar historial' : 'Ver historial'}
+                          </button>
+                        </p>
+                        {conteoCambiado(l, /^\d+$/.test(cajasConf[l.id] ?? '') ? Number(cajasConf[l.id]) : undefined) && (
+                          <input className={fieldCls} maxLength={300} aria-label={`Motivo del cambio de conteo ${l.codigo}`} placeholder="Motivo del cambio de conteo *"
+                            value={motivosConteo[l.id] ?? ''} onChange={e => setMotivosConteo(m => ({ ...m, [l.id]: e.target.value }))} />
+                        )}
+                        {histAbierto.includes(l.id) && <HistorialConteo key={`${l.id}-${l.cajas_confirmadas}`} lineaId={l.id} />}
+                      </div>
+                    )}
                     {r && (
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">

@@ -273,13 +273,22 @@ export interface DictamenM82 {
   limp_lp: boolean | null
   pase_anden: boolean
   observaciones: string
+  /** linea_id → motivo del cambio de un conteo ya capturado (obligatorio, mínimo 3 caracteres, para cada renglón que cambie). */
+  motivos?: Record<string, string>
 }
 
-/** Guarda cajas físicas y verificación del vehículo; al final cambia el estado (la BD valida la transición). */
+/** Un renglón ya contado solo cambia con motivo (R03): el servidor rechaza el guardado directo con M82_CONTEO_MOTIVO. */
+export function conteoCambiado(l: M82Linea, nuevo: number | undefined): boolean {
+  return nuevo != null && l.cajas_confirmadas != null && nuevo !== l.cajas_confirmadas
+}
+
+/** Guarda cajas físicas y verificación del vehículo; al final cambia el estado (la BD valida la transición).
+ *  Primer conteo: escritura directa como siempre. Conteo ya capturado que cambia: `m82_corregir_conteo` con motivo. */
 export async function dictaminarEntregaM82(entrega: M82Entrega, d: DictamenM82, soloDatos = false): Promise<void> {
   for (const l of entrega.lineas) {
     const c = d.cajas[l.id]
     if (c == null || c === l.cajas_confirmadas) continue
+    if (l.cajas_confirmadas != null) { await corregirConteoM82(l.id, c, d.motivos?.[l.id] ?? ''); continue }
     const { error } = await tbl('m82_entrega_lineas').update({ cajas_confirmadas: c }).eq('id', l.id)
     if (error) throw error
   }
@@ -294,6 +303,38 @@ export async function dictaminarEntregaM82(entrega: M82Entrega, d: DictamenM82, 
   if (soloDatos) return
   const { error: e2 } = await tbl('m82_entregas').update({ estado: d.estado }).eq('id', entrega.id)
   if (e2) throw e2
+}
+
+export interface ResultadoCorregirConteoM82 { linea_id: string; cajas_previa: number; cajas_nueva: number; cambio: boolean }
+
+/** Corrige las cajas físicas de un renglón ya contado, con motivo. Con la entrega aceptada el servidor delega en la corrección de recepción (solo administrador). */
+export async function corregirConteoM82(linea: string, cajas: number, motivo: string): Promise<ResultadoCorregirConteoM82> {
+  const { data, error } = await rpc('m82_corregir_conteo', { p_linea: linea, p_cajas: cajas, p_motivo: motivo.trim() })
+  if (error) throw error
+  return data as ResultadoCorregirConteoM82
+}
+
+/** Pone las cajas físicas = declaradas en los renglones sin conteo (todos los de la entrega o solo los de `lineas`). No toca los ya contados. */
+export async function confirmarCoincidenciasM82(entrega: string, lineas?: string[] | null): Promise<{ confirmados: number; sin_conteo: number }> {
+  const { data, error } = await rpc('m82_confirmar_coincidencias', { p_entrega: entrega, p_lineas: lineas && lineas.length ? lineas : null })
+  if (error) throw error
+  return data as { confirmados: number; sin_conteo: number }
+}
+
+export interface M82ConteoHistorial {
+  id: string; linea_id: string; codigo: string; cajas_previa: number | null; cajas_nueva: number; motivo: string | null
+  origen: 'CORRECCION' | 'SISTEMA'; usuario_id: string | null; en: string; usuario?: string
+}
+
+/** Historial de conteo de un renglón (más reciente primero). Solo lectura. */
+export async function cargarHistorialConteoM82(linea: string): Promise<M82ConteoHistorial[]> {
+  const { data, error } = await tbl('m82_conteo_historial').select('id, linea_id, codigo, cajas_previa, cajas_nueva, motivo, origen, usuario_id, en').eq('linea_id', linea).order('en', { ascending: false })
+  if (error) throw error
+  const filas = (data ?? []) as M82ConteoHistorial[]
+  const ids = Array.from(new Set(filas.map(x => x.usuario_id).filter(Boolean))) as string[]
+  const nombres: Record<string, string> = {}
+  if (ids.length) { const { data: p } = await tbl('profiles').select('id, nombre_completo').in('id', ids); for (const x of p ?? []) nombres[x.id] = x.nombre_completo ?? '' }
+  return filas.map(x => ({ ...x, usuario: x.usuario_id ? nombres[x.usuario_id] ?? '' : '' }))
 }
 
 export interface RechazoM82 { linea_id: string; cajas: number; motivo: string; disposicion: string }
@@ -382,8 +423,8 @@ export async function firmarHojaM82(h: M82Hoja, fecha: string, rol: M82RolHoja) 
   if (error) throw error
 }
 
-export interface M82AutoGrupo { codigo: string; presentacion: string | null; clasificacion: string; capacidad: number | null; armadas: number[]; remanente: number; falta: number | null }
-/** Al aceptar: arma las tarimas completas posibles (mismo productor, ítem, clasificación y empresa) y deja el remanente en consolidación. */
+export interface M82AutoGrupo { empresa?: string; codigo: string; presentacion: string | null; clasificacion: string; capacidad: number | null; armadas: number[]; tarimas?: string[]; remanente: number; falta: number | null; espera_capacidad?: boolean }
+/** Al aceptar: arma las tarimas completas posibles del ítem con el saldo liberado en orden de llegada (PEPS, entre folios y productores) y deja el remanente en consolidación. */
 export async function autoArmarM82(entregaId: string): Promise<M82AutoGrupo[]> {
   const { data, error } = await rpc('m87_auto_armar', { p_entrega: entregaId })
   if (error) throw error
