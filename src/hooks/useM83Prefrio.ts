@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuthContext } from '@/context/AuthContext'
+import { tarimaValidada } from '@/hooks/useM87Tarimas'
 
 export { isoDesdeHoraLocal, horaLocal, fechaLocal, duracionHHMM, fmtTemp } from '@/lib/pdf/m83/formatoPrefrio'
 
@@ -170,10 +171,11 @@ export interface M83TarimaDisp { id: string; numero: number; codigo: string; pre
 
 /** Tarimas armadas o en conservador que pueden entrar a prefrío. */
 export async function cargarTarimasDispM83(ranchoId: string): Promise<M83TarimaDisp[]> {
-  const { data, error } = await tbl('m87_tarimas').select('id, numero, codigo, presentacion, fruta, clasificacion, empresa, codigo_productor, estado, m87_aportaciones(cajas, vigente)')
+  // Solo tarimas validadas físicamente (T05); `*` para no fallar con una base anterior a la validación.
+  const { data, error } = await tbl('m87_tarimas').select('*, m87_aportaciones(cajas, vigente)')
     .eq('rancho_id', ranchoId).in('estado', ['ARMADA', 'EN_CONSERVADOR']).order('numero')
   if (error) throw error
-  return (data ?? []).map((x: any) => ({ ...x, cajas: (x.m87_aportaciones ?? []).filter((a: any) => a.vigente).reduce((a: number, b: any) => a + b.cajas, 0) }))
+  return (data ?? []).filter(tarimaValidada).map((x: any) => ({ ...x, cajas: (x.m87_aportaciones ?? []).filter((a: any) => a.vigente).reduce((a: number, b: any) => a + b.cajas, 0) }))
 }
 
 export async function declararTarimasM83(p: { rancho: string; turbina: number; tarimas: string[]; unidad: Unidad; lecturas?: Lectura[] | null; temp?: number | null }): Promise<string> {
