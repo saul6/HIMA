@@ -1,6 +1,6 @@
 // M86 · Manifiesto de embarque por tarima. Un manifiesto, tres momentos (A llegada, B carga, C salida y cierre),
 // dos inspecciones (transporte Sí/No, tarimas Bueno/Malo), tarima con varias presentaciones de la misma clasificación,
-// muestras de temperatura solo de tarimas medidas y tres conformidades reales. Las reglas las valida el servidor.
+// muestra de temperatura por sorteo (la base sortea; no se eligen tarimas a mano) y tres conformidades reales. Las reglas las valida el servidor.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { X, Loader2, FileDown, Truck, ChevronDown, ChevronLeft, Plus, Trash2, Search, Thermometer } from 'lucide-react'
 import { toast } from 'sonner'
@@ -24,6 +24,7 @@ import { fechaCorta } from '@/lib/formato'
 import { useM82Catalogo } from '@/hooks/useM82Recepcion'
 import {
   useM86Lista, cargarDetalleM86, crearManifiestoM86, accionM86, mensajeErrorM86, totalesPorPresentacion, cargarPapeletasM86, cargarTarimasRegM86, productoresDe,
+  cargarMuestraM86, sortearMuestraM86, type M86MuestraEstado,
   type M86Detalle, type M86Manifiesto, type EstadoManifiesto, type M86PapeletaRef, type M86TarimaReg,
 } from '@/hooks/useM86Manifiesto'
 import { horaLocal, fmtT } from '@/lib/pdf/m86/manifiestoLogica'
@@ -37,6 +38,7 @@ const areaCls = 'w-full rounded-[0.625rem] border border-border-control bg-input
 const nuevaClave = () => (crypto?.randomUUID ? crypto.randomUUID() : `${Date.now().toString(16).padStart(8, '0').slice(-8)}-0000-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, '0')}`)
 const horaAhora = () => new Date().toLocaleTimeString('en-GB', { timeZone: 'America/Mexico_City', hour: '2-digit', minute: '2-digit', hour12: false })
 const isoLocal = (hhmm: string) => new Date(`${hoyMX()}T${hhmm}:00-06:00`).toISOString()
+const fechaHoraMX = (iso: string) => new Date(iso).toLocaleString('es-MX', { timeZone: 'America/Mexico_City', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
 const temp = (s: string) => (/^-?\d{1,3}([.,]\d{1,2})?$/.test(s.trim()) ? Number(s.replace(',', '.')) : null)
 function avisar(e: any) {
   const m = mensajeErrorM86(e)
@@ -179,6 +181,8 @@ export function ManifiestoPorTarima() {
 
   const [selId, setSelId] = useState<string | null>(null)
   const [det, setDet] = useState<M86Detalle | null>(null)
+  // Muestreo por sorteo (m86_muestra): sorteo vigente, lecturas, promedios que calcula la base y sorteos anteriores.
+  const [muestraEst, setMuestraEst] = useState<M86MuestraEstado | null>(null)
   const [cargandoDet, setCargandoDet] = useState(false)
   const [abierta, setAbierta] = useState<'A' | 'B' | 'C'>('A')
   const navigate = useNavigate()
@@ -193,7 +197,8 @@ export function ManifiestoPorTarima() {
     if (!id) return
     setCargandoDet(true)
     try {
-      const d = await cargarDetalleM86(id); setDet(d)
+      const [d, me] = await Promise.all([cargarDetalleM86(id), cargarMuestraM86(id).catch(() => null)])
+      setDet(d); setMuestraEst(me)
       cargarTarimasRegM86(d.m.rancho_id, d.m.empresa, d.m.id).then(setRegs).catch(() => setRegs([]))
       // Las tres secciones se llenan en cualquier orden: se abre la primera con algo pendiente.
       const hayTarimas = d.tarimas.some(t => t.estado === 'CARGADA')
@@ -298,9 +303,22 @@ export function ManifiestoPorTarima() {
     if (ok) { setRegSel([]); if (tipo === 'CARGAR_TARIMAS') { regClave.current = nuevaClave(); setRegCotejo(false) } }
   }
 
-  // ── Muestra
+  // ── Muestra: solo las tarimas sorteadas; la tarima la fija el sorteo, no se elige
   const [muestraOpen, setMuestraOpen] = useState(false)
   const [muestra, setMuestra] = useState({ numero: '', superior: '', medio: '', inferior: '' })
+  const [motivoSorteo, setMotivoSorteo] = useState('')
+  const [sorteando, setSorteando] = useState(false)
+  async function sortear() {
+    if (!det) return
+    const vencido = !!muestraEst?.sorteo?.vencido
+    if (vencido && motivoSorteo.trim().length < 3) { toast.error('Escribe el motivo del nuevo sorteo: la carga cambió después del sorteo'); return }
+    setSorteando(true)
+    try {
+      const r = await sortearMuestraM86(det.m.id, vencido ? motivoSorteo : null)
+      toast.success(r.repetido ? 'La muestra vigente sigue siendo la de esta carga' : `Muestra sorteada: ${r.muestra} de ${r.total} tarima(s)`)
+      setMotivoSorteo(''); await recargar(det.m.id); refetch()
+    } catch (e) { avisar(e); await recargar(det.m.id) } finally { setSorteando(false) }
+  }
 
   // ── Folios / conformidades
   const [termo, setTermo] = useState('')
@@ -426,6 +444,12 @@ export function ManifiestoPorTarima() {
     const ts = [m.llegada_en, m.carga_en, m.salida_en].map(x => (x ? new Date(x).getTime() : null))
     const presentes = ts.filter((x): x is number => x !== null)
     if (presentes.some((x, i) => i > 0 && x < presentes[i - 1])) faltantes.push('las horas en orden (llegada, carga, salida)')
+    // Muestreo (BD-9): mismo texto y orden que el servidor; con tarimas cargadas y sin conformidades registradas.
+    if (muestraEst && cargadas.length > 0 && !firmado) {
+      if (!muestraEst.sorteo) faltantes.push('el sorteo de la muestra de temperatura')
+      else if (muestraEst.sorteo.vencido) faltantes.push('un nuevo sorteo de la muestra (la carga cambió después del sorteo)')
+      else if (muestraEst.sorteo.tarimas.some(x => !x.lectura)) faltantes.push('las lecturas (superior, media e inferior) de cada tarima sorteada')
+    }
   }
 
   return (
@@ -625,17 +649,78 @@ export function ManifiestoPorTarima() {
                 ))}
               </ul>
             )}
-            {(
-              <div className="flex flex-wrap gap-2 items-center justify-between">
-                <span className="text-xs text-muted-foreground">{det!.muestras.length} tarima(s) medidas · {m.itar_remontado === null ? 'Inspección de tarimas pendiente' : tarimasOk ? 'Tarimas conformes' : 'Tarimas con desviación: corregir y reinspeccionar'}</span>
-                <div className="flex gap-2">
-                  <Boton type="button" tamano="sm" variante="secundario" disabled={cargadas.length === 0 || cerrado || firmado}
-                    onClick={() => { setMuestra({ numero: '', superior: '', medio: '', inferior: '' }); setMuestraOpen(true) }}><Thermometer className="w-4 h-4" /> Temperatura de fruta</Boton>
-                  <Boton type="button" tamano="sm" variante="secundario" disabled={cerrado || firmado}
-                    onClick={() => { setItar({}); setItarOpen(true) }}>Inspección de tarimas</Boton>
+            {cargadas.length > 0 && muestraEst && (() => {
+              const s = muestraEst.sorteo
+              const bloqueado = cerrado || firmado || suspendido
+              const medidas = s ? s.tarimas.filter(x => x.lectura).length : 0
+              const pr = muestraEst.promedios
+              return (
+                <div className="rounded-[0.625rem] border border-border p-3 space-y-2">
+                  <p className="text-xs font-semibold flex items-center gap-1"><Thermometer className="w-3.5 h-3.5" /> Muestra de temperatura de la fruta</p>
+                  {!s ? (
+                    <>
+                      <p className="text-xs text-muted-foreground">Con la carga lista se sortea el 20 % de las tarimas cargadas (mínimo 1), sin repetición. Las tarimas no se eligen a mano.</p>
+                      <Boton type="button" tamano="sm" cargando={sorteando} disabled={bloqueado} onClick={sortear}>Sortear muestra</Boton>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-xs">
+                        <b>{s.muestra}</b> de <b>{s.total}</b> tarima(s) sorteadas · sorteo {s.version} · {fechaHoraMX(s.sorteado_en)} · {s.sorteado_por_nombre || 'Responsable no disponible'}
+                        {s.motivo ? <span className="text-muted-foreground"> · motivo: {s.motivo}</span> : null}
+                      </p>
+                      {s.vencido && (
+                        <div className="rounded-[0.625rem] p-2 space-y-2" style={{ backgroundColor: 'var(--agro-danger-fill)' }}>
+                          <p className="text-xs" style={{ color: 'var(--agro-danger-text)' }}>La carga cambió después del sorteo: sortea de nuevo (con motivo) antes de capturar lecturas. El sorteo anterior y sus lecturas se conservan.</p>
+                          {!bloqueado && (<>
+                            <input className={fieldCls} maxLength={300} aria-label="Motivo del nuevo sorteo" placeholder="Motivo del nuevo sorteo *" value={motivoSorteo} onChange={e => setMotivoSorteo(e.target.value)} />
+                            <Boton type="button" tamano="sm" cargando={sorteando} onClick={sortear}>Sortear de nuevo</Boton>
+                          </>)}
+                        </div>
+                      )}
+                      <ul className="space-y-1">
+                        {s.tarimas.map(x => (
+                          <li key={x.m86_tarima_id} className="rounded-[0.625rem] border border-border px-3 py-2 flex items-center justify-between gap-2 text-sm">
+                            <span className="min-w-0">
+                              <b>Tarima {x.numero}</b>
+                              <span className="block text-xs text-muted-foreground">
+                                {x.lectura ? `Superior ${fmtT(x.lectura.superior)} · Media ${fmtT(x.lectura.medio)} · Inferior ${fmtT(x.lectura.inferior)} °${x.lectura.unidad} · ${horaLocal(x.lectura.medida_en)}` : 'Sin lecturas'}
+                              </span>
+                            </span>
+                            {!bloqueado && !s.vencido && (
+                              <Boton type="button" tamano="sm" variante="secundario" className="flex-shrink-0"
+                                onClick={() => { setMuestra({ numero: String(x.numero), superior: '', medio: '', inferior: '' }); setMuestraOpen(true) }}>
+                                {x.lectura ? 'Volver a capturar' : 'Capturar lecturas'}
+                              </Boton>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="grid grid-cols-3 gap-2 text-center text-xs" aria-label="Promedios de la muestra">
+                        {([['Superior', pr.superior], ['Media', pr.medio], ['Inferior', pr.inferior]] as const).map(([etq, v]) => (
+                          <div key={etq} className="rounded border border-border p-1"><p className="text-muted-foreground">Promedio {etq.toLowerCase()}</p><b className="text-sm">{v === null ? '—' : `${Number(v).toFixed(2)} °${muestraEst.unidad}`}</b></div>
+                        ))}
+                      </div>
+                      <p className="text-xs text-muted-foreground">{medidas} de {s.muestra} tarima(s) sorteadas con lecturas. Los promedios los calcula la base con las lecturas vigentes.{firmado ? ' Ya hay conformidades: el sorteo y las lecturas son solo de lectura.' : ''}</p>
+                    </>
+                  )}
+                  {muestraEst.anteriores.length > 0 && (
+                    <details className="text-xs">
+                      <summary className="cursor-pointer text-muted-foreground">Sorteos anteriores ({muestraEst.anteriores.length})</summary>
+                      <ul className="mt-1 space-y-0.5">
+                        {muestraEst.anteriores.map(a => (
+                          <li key={a.sorteo_id}>Sorteo {a.version} · {fechaHoraMX(a.sorteado_en)} · {a.sorteado_por_nombre || '—'} · tarimas {a.tarimas.join(', ')} de {a.total} · {a.lecturas} lectura(s){a.motivo ? ` · motivo: ${a.motivo}` : ''}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
                 </div>
-              </div>
-            )}
+              )
+            })()}
+            <div className="flex flex-wrap gap-2 items-center justify-between">
+              <span className="text-xs text-muted-foreground">{m.itar_remontado === null ? 'Inspección de tarimas pendiente' : tarimasOk ? 'Tarimas conformes' : 'Tarimas con desviación: corregir y reinspeccionar'}</span>
+              <Boton type="button" tamano="sm" variante="secundario" disabled={cerrado || firmado}
+                onClick={() => { setItar({}); setItarOpen(true) }}>Inspección de tarimas</Boton>
+            </div>
           </Etapa>
 
           {/* C · Salida y cierre */}
@@ -761,20 +846,13 @@ export function ManifiestoPorTarima() {
         </div>
       </BottomSheet>
 
-      {/* ═══ Muestra de temperatura ═══ */}
+      {/* ═══ Lecturas de la tarima sorteada ═══ */}
       <BottomSheet open={muestraOpen} onClose={() => setMuestraOpen(false)} height="85%">
         <div className="flex items-center justify-between px-4 pt-4 pb-3 border-b border-border">
-          <h2 className="text-base text-foreground font-semibold">Temperatura de fruta (tarima muestreada)</h2>
+          <h2 className="text-base text-foreground font-semibold">Lecturas de la tarima {muestra.numero} (sorteada)</h2>
           <button aria-label="Cerrar" type="button" onClick={() => setMuestraOpen(false)}><X className="w-5 h-5 text-muted-foreground" /></button>
         </div>
         <div className="overflow-y-auto px-4 pb-6 pt-3 space-y-4" style={{ flex: 1 }}>
-          <div className="space-y-1">
-            <label className="text-xs text-muted-foreground font-semibold">Tarima medida *</label>
-            <select className={fieldCls} value={muestra.numero} onChange={e => setMuestra(s => ({ ...s, numero: e.target.value }))}>
-              <option value="">Selecciona…</option>
-              {cargadas.map(t => <option key={t.id} value={t.numero}>Tarima {t.numero}</option>)}
-            </select>
-          </div>
           <div className="grid grid-cols-3 gap-2">
             {(['superior', 'medio', 'inferior'] as const).map(k => (
               <div key={k} className="space-y-1">
@@ -783,10 +861,10 @@ export function ManifiestoPorTarima() {
               </div>
             ))}
           </div>
-          <p className="text-xs text-muted-foreground">Solo tarimas elegidas al azar y medidas de verdad. Las demás quedan sin muestreo (no se copia ninguna lectura).</p>
+          <p className="text-xs text-muted-foreground">Solo se miden las tarimas que salieron en el sorteo. Una lectura nueva de la misma tarima reemplaza a la anterior, que queda guardada.</p>
           <Boton type="button" className="w-full" onClick={async () => {
             const s = temp(muestra.superior), me = temp(muestra.medio), i = temp(muestra.inferior)
-            if (!muestra.numero || s === null || me === null || i === null) { toast.error('Elige la tarima y captura las tres lecturas'); return }
+            if (!muestra.numero || s === null || me === null || i === null) { toast.error('Captura las tres lecturas'); return }
             if (await accion('MUESTRA', { numero: muestra.numero, superior: s, medio: me, inferior: i }, 'Lecturas guardadas')) setMuestraOpen(false)
           }}>Guardar lecturas</Boton>
         </div>
