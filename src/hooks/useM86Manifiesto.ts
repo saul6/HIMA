@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuthContext } from '@/context/AuthContext'
+import { tarimaValidada } from '@/hooks/useM87Tarimas'
 
 const tbl = (name: string) => (supabase as any).from(name)
 const rpc = (fn: string, args: Record<string, unknown>) => (supabase as any).rpc(fn, args)
@@ -37,6 +38,8 @@ export interface M86Manifiesto {
   suspendido_motivo: string | null
   papel_resguardo: string | null
   papel_registrado_en: string | null
+  /** Promedios de la muestra: los calcula la base con las lecturas vigentes del sorteo vigente (no se calculan en la app). */
+  muestra_prom_superior?: number | null; muestra_prom_medio?: number | null; muestra_prom_inferior?: number | null
 }
 
 export interface M86Linea { id: string; codigo: string; fruta: string | null; presentacion: string; clasificacion: string; cajas: number; orden: number }
@@ -46,9 +49,9 @@ export interface M86Tarima {
   cotejo_retencion: boolean; papeleta_id: string | null; papeleta_codigo?: string | null
   tarima_id?: string | null; origen: { codigo: string; codigo_productor: string; cajas: number }[]
 }
-/** Tarima registrada (M87) disponible o reservada para este manifiesto. */
+/** Tarima registrada (M87) disponible o reservada para este manifiesto. Solo se ofrecen las validadas físicamente. */
 export interface M86TarimaReg { id: string; numero: number; codigo: string; presentacion: string; clasificacion: 'ORG' | 'CONV'; codigo_productor: string; estado: string; manifiesto_id: string | null; cajas: number }
-export interface M86Muestra { id: string; tarima_numero: string; superior: number; medio: number; inferior: number; unidad: 'C' | 'F'; medida_en: string; capturo?: string }
+export interface M86Muestra { id: string; tarima_numero: string; superior: number; medio: number; inferior: number; unidad: 'C' | 'F'; medida_en: string; capturo?: string; reemplazada_en?: string | null }
 export interface M86SelloEvidencia {
   id: string; sello_folio: string; unidad_referencia: string; informa: string; soporte: string; fecha_informada: string | null
   recibido_en: string; estado: 'POR_VERIFICAR' | 'VERIFICADA' | 'RECHAZADA'; verificado_en: string | null; nota: string | null; verifico?: string
@@ -79,7 +82,7 @@ export async function cargarDetalleM86(id: string): Promise<M86Detalle> {
       ...x, papeleta_codigo: x.m84_papeletas?.codigo ?? null, origen: x.m86_tarima_origen ?? [],
       lineas: ((x.m86_tarima_lineas ?? []) as M86Linea[]).slice().sort((a, b) => a.orden - b.orden),
     })),
-    muestras: (mu.data ?? []).map((x: any) => ({ ...x, superior: Number(x.superior), medio: Number(x.medio), inferior: Number(x.inferior), capturo: nombres[x.creado_por] ?? '' })),
+    muestras: (mu.data ?? []).filter((x: any) => !x.reemplazada_en).map((x: any) => ({ ...x, superior: Number(x.superior), medio: Number(x.medio), inferior: Number(x.inferior), capturo: nombres[x.creado_por] ?? '' })),
     evidencias: (ev.data ?? []).map((x: any) => ({ ...x, verifico: nombres[x.verificado_por] ?? '' })),
   }
 }
@@ -127,11 +130,12 @@ export async function cargarPapeletasM86(orgId: string): Promise<M86PapeletaRef[
 }
 
 export async function cargarTarimasRegM86(rancho: string, empresa: string, manifiesto: string): Promise<M86TarimaReg[]> {
-  const { data, error } = await tbl('m87_tarimas').select('id, numero, codigo, presentacion, clasificacion, codigo_productor, estado, manifiesto_id, m87_aportaciones(cajas, vigente)')
+  const { data, error } = await tbl('m87_tarimas').select('*, m87_aportaciones(cajas, vigente)')
     .eq('rancho_id', rancho).eq('empresa', empresa).in('estado', ['ARMADA', 'EN_CONSERVADOR', 'RESERVADA']).order('numero')
   if (error) throw error
   return (data ?? [])
     .filter((x: any) => x.estado !== 'RESERVADA' || x.manifiesto_id === manifiesto)
+    .filter(tarimaValidada)
     .map((x: any) => ({ ...x, cajas: (x.m87_aportaciones ?? []).filter((a: any) => a.vigente).reduce((a: number, b: any) => a + b.cajas, 0) }))
 }
 
@@ -144,6 +148,50 @@ export async function crearManifiestoM86(rancho: string, datos: Record<string, s
   const { data, error } = await rpc('m86_crear', { p_rancho: rancho, p_datos: datos })
   if (error) throw error
   return data as string
+}
+
+// ── Muestreo de temperatura por sorteo (BD-9): la base sortea, valida las lecturas y calcula los promedios.
+export interface M86LecturaSorteada { id: string; superior: number; medio: number; inferior: number; unidad: 'C' | 'F'; medida_en: string }
+export interface M86SorteoTarima { m86_tarima_id: string; numero: string | number; orden: number; lectura: M86LecturaSorteada | null }
+export interface M86Sorteo {
+  sorteo_id: string; version: number; total: number; muestra: number; sorteado_en: string; sorteado_por: string | null; sorteado_por_nombre?: string
+  motivo: string | null; vencido: boolean; tarimas: M86SorteoTarima[]
+}
+export interface M86SorteoAnterior {
+  sorteo_id: string; version: number; total: number; muestra: number; sorteado_en: string; sorteado_por: string | null; sorteado_por_nombre?: string
+  motivo: string | null; reemplazado_en: string | null; tarimas: (string | number)[]; lecturas: number
+}
+export interface M86MuestraEstado {
+  cargadas: number; unidad: 'C' | 'F'
+  promedios: { superior: number | null; medio: number | null; inferior: number | null }
+  sorteo: M86Sorteo | null; anteriores: M86SorteoAnterior[]
+}
+
+/** Estado completo de la sección de muestreo (`m86_muestra`). Con base sin BD-9 devuelve null y la pantalla no muestra el muestreo. */
+export async function cargarMuestraM86(id: string): Promise<M86MuestraEstado | null> {
+  const { data, error } = await rpc('m86_muestra', { p_manifiesto: id })
+  if (error) throw error
+  if (!data) return null
+  const num = (v: any) => (v === null || v === undefined ? null : Number(v))
+  const ids = Array.from(new Set([data.sorteo?.sorteado_por, ...(data.anteriores ?? []).map((a: any) => a.sorteado_por)].filter(Boolean))) as string[]
+  const nombres: Record<string, string> = {}
+  if (ids.length) { const { data: p } = await tbl('profiles').select('id, nombre_completo').in('id', ids); for (const x of p ?? []) nombres[x.id] = x.nombre_completo ?? '' }
+  return {
+    cargadas: Number(data.cargadas), unidad: data.unidad,
+    promedios: { superior: num(data.promedios?.superior), medio: num(data.promedios?.medio), inferior: num(data.promedios?.inferior) },
+    sorteo: data.sorteo ? {
+      ...data.sorteo, sorteado_por_nombre: nombres[data.sorteo.sorteado_por] ?? '',
+      tarimas: ((data.sorteo.tarimas ?? []) as any[]).map(t => ({ ...t, lectura: t.lectura ? { ...t.lectura, superior: Number(t.lectura.superior), medio: Number(t.lectura.medio), inferior: Number(t.lectura.inferior) } : null })),
+    } : null,
+    anteriores: ((data.anteriores ?? []) as any[]).map(a => ({ ...a, sorteado_por_nombre: nombres[a.sorteado_por] ?? '', tarimas: a.tarimas ?? [] })),
+  }
+}
+
+/** Sortea la muestra (20 % de las tarimas cargadas, mínimo 1, sin repetición). Con la misma carga devuelve el sorteo vigente; si la carga cambió pide motivo. */
+export async function sortearMuestraM86(id: string, motivo?: string | null): Promise<{ sorteo_id: string; version: number; total: number; muestra: number; repetido: boolean }> {
+  const { data, error } = await rpc('m86_sortear_muestra', { p_manifiesto: id, p_motivo: motivo?.trim() || null })
+  if (error) throw error
+  return data
 }
 
 export async function accionM86(id: string, accion: string, datos: Record<string, unknown> = {}): Promise<any> {

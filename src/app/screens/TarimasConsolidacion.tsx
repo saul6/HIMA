@@ -1,6 +1,7 @@
 // M87 · Tarimas y consolidación. De la recepción aceptada se arman tarimas con identidad permanente y número del ciclo activo.
 // Sugerencia: Q div K completas y remanente Q mod K (falta K − r). Confirmar = armado físico real (una sola operación en servidor).
-// Consolidación solo del mismo productor, ítem y clasificación. Sin capacidad (#453): solo tarima parcial autorizada con motivo.
+// Consolidación por ítem: el saldo liberado se une en orden de llegada (PEPS), entre productores y folios (tarima con varios productores = «VARIOS»).
+// Toda tarima nueva nace pendiente de validación física y no se mueve (prefrío, conservador, manifiesto) hasta validarla. Sin capacidad (#453): solo tarima parcial autorizada con motivo.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Boxes, Loader2, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
@@ -16,7 +17,8 @@ import { hoyMX } from '@/lib/fecha'
 import {
   useM87Tarimas, agrupar, repartirCompletas, armarTarimas, anularTarima, editarNumeroTarima, corregirRecepcion, mensajeErrorM87,
   ingresarConservador, cerrarCiclo, cargarCuadre,
-  type M87Grupo, type M87Tarima, type M87CuadreFila,
+  generarTarimasM87, validarTarimasM87, cargarAportacionesM87, tarimaValidada, VALIDACION_TXT,
+  type M87Grupo, type M87Tarima, type M87CuadreFila, type M87SaldoItem, type M87Aporte,
 } from '@/hooks/useM87Tarimas'
 
 const nuevaClave = () => (crypto?.randomUUID ? crypto.randomUUID() : `${Date.now().toString(16).padStart(8, '0').slice(-8)}-0000-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, '0')}`)
@@ -25,6 +27,92 @@ function avisar(e: any) {
   if (m.tipo === 'warning') toast.warning(m.texto, { duration: 8000 }); else toast.error(m.texto, { duration: 8000 })
 }
 const ESTADO_TXT: Record<string, string> = { ARMADA: 'Armada', EN_PREFRIO: 'En prefrío', EN_CONSERVADOR: 'En conservador', RESERVADA: 'Reservada', CARGADA: 'Cargada', DISPUESTA: 'Dispuesta', ANULADA: 'Anulada' }
+
+const diasDesde = (fecha: string) => Math.max(0, Math.round((Date.parse(hoyMX()) - Date.parse(fecha)) / 86400000))
+const antiguedad = (fecha: string) => { const d = diasDesde(fecha); return d === 0 ? 'de hoy' : d === 1 ? 'de ayer' : `de hace ${d} días` }
+const COLOR_VALIDACION: Record<string, { fill: string; text: string }> = {
+  PENDIENTE: { fill: 'var(--agro-info-fill)', text: 'var(--agro-info-text)' },
+  VALIDADA: { fill: 'var(--agro-success-fill)', text: 'var(--agro-success-text)' },
+  NO_COINCIDE: { fill: 'var(--agro-danger-fill)', text: 'var(--agro-danger-text)' },
+}
+
+/** Saldo liberado por ítem, con los folios en el orden de llegada (PEPS) en que se consume y su antigüedad. */
+function SaldoPorItem({ ranchoId, items, loading, onListo }: { ranchoId: string; items: M87SaldoItem[]; loading: boolean; onListo: () => Promise<void> }) {
+  const [generando, setGenerando] = useState(false)
+  async function generar() {
+    setGenerando(true)
+    try {
+      const grupos = await generarTarimasM87(ranchoId)
+      const nums = grupos.flatMap(g => g.armadas)
+      if (nums.length) toast.success(`Tarima(s) ${nums.join(', ')} armadas con el saldo en orden de llegada. Quedan pendientes de validar.`, { duration: 8000 })
+      else toast.info('No hay saldo suficiente para armar una tarima completa')
+      await onListo()
+    } catch (e) { avisar(e) } finally { setGenerando(false) }
+  }
+  return (
+    <div className="space-y-2">
+      {loading ? <ListaSkeleton rows={2} /> : items.length === 0
+        ? <p className="text-xs text-muted-foreground">Sin saldo liberado por ítem.</p>
+        : items.map(i => {
+          const masAntiguo = i.folios[0]
+          return (
+            <div key={`${i.empresa}|${i.codigo}|${i.clasificacion}`} className="rounded-[0.625rem] border border-border bg-card p-3 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold truncate">#{i.codigo} · {i.presentacion ?? i.codigo} · {i.clasificacion}</p>
+                  <p className="text-xs text-muted-foreground truncate">{i.empresa} · {i.folios.length} recepción(es){masAntiguo ? ` · la más antigua llegó ${antiguedad(masAntiguo.fecha)}` : ''}</p>
+                </div>
+                <span className="text-xs px-2 py-0.5 rounded-full font-semibold flex-shrink-0"
+                  style={i.capacidad ? { backgroundColor: 'var(--agro-info-fill)', color: 'var(--agro-info-text)' } : { backgroundColor: 'var(--agro-danger-fill)', color: 'var(--agro-danger-text)' }}>
+                  {i.capacidad ? `${i.capacidad} cajas/tarima` : 'Capacidad pendiente de validar'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                <div className="rounded border border-border p-1"><p className="text-muted-foreground">Disponibles</p><b className="text-sm">{i.disponibles}</b></div>
+                <div className="rounded border border-border p-1"><p className="text-muted-foreground">Tarimas posibles</p><b className="text-sm">{i.capacidad ? i.tarimas_posibles : '—'}</b></div>
+                <div className="rounded border border-border p-1"><p className="text-muted-foreground">{i.capacidad ? 'Remanente' : 'Sin armado automático'}</p><b className="text-sm">{i.capacidad ? i.remanente : i.disponibles}</b></div>
+              </div>
+              {i.espera_capacidad && <p className="text-xs" style={{ color: 'var(--agro-danger-text)' }}>Sin capacidad documentada no se arma automáticamente: documenta la capacidad del ítem o registra una tarima parcial autorizada.</p>}
+              <details className="text-xs">
+                <summary className="cursor-pointer text-muted-foreground">Orden de llegada ({i.folios.length})</summary>
+                <ol className="mt-1 space-y-0.5 list-decimal pl-4">
+                  {i.folios.map(fo => (
+                    <li key={fo.linea_id}>{fechaCorta(fo.fecha)} {fo.hora} · {antiguedad(fo.fecha)} · Prod. {fo.productor} · <b>{fo.disponibles}</b> disponibles</li>
+                  ))}
+                </ol>
+              </details>
+            </div>
+          )
+        })}
+      <Boton type="button" className="w-full" onClick={generar} cargando={generando} disabled={loading || !items.some(i => i.tarimas_posibles > 0)}>Generar tarimas</Boton>
+      <p className="text-xs text-muted-foreground">Une el saldo liberado del mismo ítem (misma empresa y clasificación) en orden de llegada, entre productores, y arma las tarimas completas. Las cajas rechazadas, retenidas o ya en otra tarima no entran. Las tarimas nuevas quedan pendientes de validar.</p>
+    </div>
+  )
+}
+
+/** De dónde salieron las cajas de una tarima (por recepción). */
+function DesgloseTarima({ tarimaId }: { tarimaId: string }) {
+  const [abierto, setAbierto] = useState(false)
+  const [filas, setFilas] = useState<M87Aporte[] | null>(null)
+  const [fallo, setFallo] = useState(false)
+  useEffect(() => {
+    if (!abierto || filas) return
+    let vivo = true
+    cargarAportacionesM87(tarimaId).then(r => { if (vivo) setFilas(r) }).catch(() => { if (vivo) setFallo(true) })
+    return () => { vivo = false }
+  }, [abierto, filas, tarimaId])
+  return (
+    <div className="text-xs">
+      <button type="button" className="underline text-muted-foreground" aria-expanded={abierto} onClick={() => setAbierto(a => !a)}>{abierto ? 'Ocultar desglose' : 'Desglose por recepción'}</button>
+      {abierto && (
+        <div className="mt-1 space-y-0.5" aria-live="polite">
+          {fallo ? <p style={{ color: 'var(--agro-danger-text)' }}>No se pudo cargar el desglose.</p> : filas === null ? <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
+            : filas.map(a => <p key={a.linea_id}>{fechaCorta(a.fecha)} {a.hora} · Prod. {a.codigo_productor} · <b>{a.cajas}</b> cajas</p>)}
+        </div>
+      )}
+    </div>
+  )
+}
 
 function GrupoCard({ g, ranchoId, puedeCorregir, onListo }: { g: M87Grupo; ranchoId: string; puedeCorregir: boolean; onListo: () => Promise<void> }) {
   const K = g.capacidad
@@ -253,15 +341,29 @@ export function TarimasConsolidacion() {
   const { ranchos } = useRanchos()
   const [ranchoId, setRanchoId] = useState('')
   useEffect(() => { if (ranchos.length && !ranchoId) setRanchoId(ranchos[0].id) }, [ranchos, ranchoId])
-  const { saldos, ciclo, tarimas, loading, error, refetch } = useM87Tarimas(ranchoId)
+  const { saldos, saldoItems, ciclo, tarimas, loading, error, refetch } = useM87Tarimas(ranchoId)
   const grupos = useMemo(() => agrupar(saldos), [saldos])
   const activas = tarimas.filter(t => t.estado !== 'ANULADA')
   const [selCons, setSelCons] = useState<string[]>([])
   const [ingresando, setIngresando] = useState(false)
+  const [noCoincideAbierto, setNoCoincideAbierto] = useState(false)
+  const [motivoNo, setMotivoNo] = useState('')
+  const elegidas = tarimas.filter(t => selCons.includes(t.id))
+  const todasValidadas = elegidas.length > 0 && elegidas.every(tarimaValidada)
+  const todasPorValidar = elegidas.length > 0 && elegidas.every(t => !tarimaValidada(t))
   async function aConservador() {
     setIngresando(true)
     try { const n = await ingresarConservador(selCons); toast.success(`${n} tarima(s) ingresaron al conservador`); setSelCons([]); await refetch() }
-    catch (e) { avisar(e) } finally { setIngresando(false) }
+    catch (e) { avisar(e); await refetch() } finally { setIngresando(false) }
+  }
+  async function validar(coincide: boolean) {
+    if (!coincide && motivoNo.trim().length < 3) { toast.error('Escribe qué no coincide en la tarima'); return }
+    setIngresando(true)
+    try {
+      const r = await validarTarimasM87(selCons, coincide, coincide ? null : motivoNo)
+      toast.success(coincide ? `${r.validadas} tarima(s) validadas${r.sin_cambio ? ` · ${r.sin_cambio} ya estaban validadas` : ''}` : `${r.no_coinciden} tarima(s) marcadas «No coincide»${r.sin_cambio ? ` · ${r.sin_cambio} sin cambio` : ''}`)
+      setSelCons([]); setMotivoNo(''); setNoCoincideAbierto(false); await refetch()
+    } catch (e) { avisar(e); await refetch() } finally { setIngresando(false) }
   }
 
   return (
@@ -276,11 +378,16 @@ export function TarimasConsolidacion() {
         {error && <div className="flex items-start gap-2 rounded-xl p-3" style={{ backgroundColor: 'var(--agro-danger-fill)' }}><TriangleAlert className="w-4 h-4" /><p className="text-xs">{error}</p></div>}
 
         <section className="space-y-2">
-          <TituloSeccion>Por armar (recepción aceptada con cajas disponibles)</TituloSeccion>
+          <TituloSeccion>Saldo por ítem (orden de llegada)</TituloSeccion>
+          <SaldoPorItem ranchoId={ranchoId} items={saldoItems} loading={loading} onListo={refetch} />
+        </section>
+
+        <section className="space-y-2">
+          <TituloSeccion>Por armar a mano (mismo productor, ítem y clasificación)</TituloSeccion>
           {loading ? <ListaSkeleton rows={2} /> : grupos.length === 0
             ? <EstadoVacio icono={Boxes} titulo="Sin cajas por armar" ayuda="Las entregas aceptadas en Recepción por ítem aparecen aquí" />
             : grupos.map(g => <GrupoCard key={g.clave} g={g} ranchoId={ranchoId} puedeCorregir={puedeCorregir} onListo={refetch} />)}
-          <p className="text-xs text-muted-foreground">Solo se consolida el mismo productor, ítem y clasificación. Las tarimas que llegan armadas se registran completas y no se usan para llenar remanentes.</p>
+          <p className="text-xs text-muted-foreground">Armado manual por productor, para tarimas que llegan armadas o parciales autorizadas. La consolidación entre productores se hace arriba, con el saldo por ítem. Las tarimas que llegan armadas se registran completas y no se usan para llenar remanentes.</p>
         </section>
 
         <section className="space-y-2">
@@ -290,14 +397,21 @@ export function TarimasConsolidacion() {
               {tarimas.map(t => (
                 <li key={t.id} className={`rounded-[0.625rem] border border-border bg-card px-3 py-2 flex items-center gap-3 text-sm ${t.estado === 'ANULADA' ? 'opacity-50' : ''}`}>
                   {t.estado === 'ARMADA'
-                    ? <input type="checkbox" aria-label={`Elegir tarima ${t.numero}`} checked={selCons.includes(t.id)} onChange={() => setSelCons(x => x.includes(t.id) ? x.filter(y => y !== t.id) : [...x, t.id])} />
+                    ? <input type="checkbox" aria-label={tarimaValidada(t) ? `Elegir tarima ${t.numero}` : `Elegir tarima ${t.numero} para validar`} checked={selCons.includes(t.id)} onChange={() => setSelCons(x => x.includes(t.id) ? x.filter(y => y !== t.id) : [...x, t.id])} />
                     : <span className="w-[13px]" />}
                   <b className="w-12 text-lg">{t.numero}</b>
                   <div className="flex-1 min-w-0">
                     <p className="truncate">#{t.codigo} {t.presentacion} · {t.clasificacion} · <b>{t.cajas}</b> cajas</p>
                     <p className="text-xs text-muted-foreground truncate">
-                      Prod. {t.codigo_productor} · {ESTADO_TXT[t.estado] ?? t.estado}{t.tipo === 'PARCIAL_EXCEPCION' ? ` · PARCIAL AUTORIZADA (${t.excepcion_motivo})` : ''}{t.origen === 'LLEGO_ARMADA' ? ' · llegó armada' : ''}
+                      Prod. {t.codigo_productor === 'VARIOS' ? 'varios productores' : t.codigo_productor} · {ESTADO_TXT[t.estado] ?? t.estado}{t.tipo === 'PARCIAL_EXCEPCION' ? ` · PARCIAL AUTORIZADA (${t.excepcion_motivo})` : ''}{t.origen === 'LLEGO_ARMADA' ? ' · llegó armada' : ''}
                     </p>
+                    {t.estado !== 'ANULADA' && (
+                      <p className="text-xs">
+                        <span className="px-1.5 py-0.5 rounded-full font-semibold" style={{ backgroundColor: COLOR_VALIDACION[t.validacion].fill, color: COLOR_VALIDACION[t.validacion].text }}>{VALIDACION_TXT[t.validacion]}</span>
+                        {t.validacion === 'NO_COINCIDE' && t.validacion_motivo ? <span className="text-muted-foreground"> · {t.validacion_motivo}</span> : null}
+                      </p>
+                    )}
+                    {t.codigo_productor === 'VARIOS' && <DesgloseTarima tarimaId={t.id} />}
                   </div>
                   {t.estado === 'ARMADA' && (
                     <div className="flex flex-col gap-1 text-xs">
@@ -319,10 +433,29 @@ export function TarimasConsolidacion() {
             </ul>
           )}
           {activas.length > 0 && <p className="text-xs text-muted-foreground">{activas.length} tarima(s) · {activas.reduce((a, t) => a + t.cajas, 0)} cajas en el ciclo.</p>}
-          {selCons.length > 0 && (
+          {selCons.length > 0 && todasValidadas && (
             <Boton type="button" className="w-full" onClick={aConservador} cargando={ingresando}>Ingresar {selCons.length} al conservador (ya preenfriadas)</Boton>
           )}
-          <p className="text-xs text-muted-foreground">Las que van a prefrío se eligen en Prefrío; al salir pasan solas al conservador.</p>
+          {selCons.length > 0 && todasPorValidar && (
+            <div className="space-y-2 rounded-[0.625rem] border border-border p-3">
+              <p className="text-xs">Valida físicamente {selCons.length} tarima(s): ¿coinciden con lo que dice el sistema (ítem, cajas y número)?</p>
+              <div className="flex gap-2">
+                <Boton type="button" className="flex-1" onClick={() => validar(true)} cargando={ingresando}>Validar {selCons.length}</Boton>
+                <Boton type="button" variante="secundario" className="flex-1" disabled={ingresando} onClick={() => setNoCoincideAbierto(a => !a)}>No coincide</Boton>
+              </div>
+              {noCoincideAbierto && (
+                <div className="space-y-2">
+                  <textarea className="w-full rounded-[0.625rem] border border-border-control bg-input-background p-2 text-xs" rows={2} maxLength={300}
+                    aria-label="Qué no coincide" placeholder="Qué no coincide (obligatorio)" value={motivoNo} onChange={e => setMotivoNo(e.target.value)} />
+                  <Boton type="button" tamano="sm" variante="secundario" onClick={() => validar(false)} cargando={ingresando}>Marcar «No coincide»</Boton>
+                </div>
+              )}
+            </div>
+          )}
+          {selCons.length > 0 && !todasValidadas && !todasPorValidar && (
+            <p className="text-xs" style={{ color: 'var(--agro-danger-text)' }}>Elige solo tarimas validadas (para el conservador) o solo tarimas por validar.</p>
+          )}
+          <p className="text-xs text-muted-foreground">Una tarima sin validar no entra a prefrío, conservador ni manifiesto. Las que van a prefrío se eligen en Prefrío; al salir pasan solas al conservador.</p>
         </section>
 
         {ciclo && (
